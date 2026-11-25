@@ -116,7 +116,12 @@ export function AppShell({ children, lastDeletion }: { children: ReactNode; last
             {company && !collapsed ? <CompanySwitcher companies={company.companies} activeId={company.activeCompanyId} /> : null}
             <AppNav variant="side" collapsed={collapsed} />
           </aside>
-          <div className="min-w-0 flex-1 px-4 pt-4 pb-28 md:px-8 md:pt-8 md:pb-12">
+          <div
+            className={`min-w-0 flex-1 px-4 pt-4 pb-28 md:px-8 md:pt-8 md:pb-12 ${
+              // The assistant page fills the viewport; only its conversation scrolls.
+              pathname === "/assistant" ? "lg:flex lg:h-dvh lg:flex-col lg:overflow-hidden lg:p-0" : ""
+            }`}
+          >
             <div className="mb-4 flex items-start justify-between gap-3 md:hidden">
               <div className="min-w-0">
                 <p className="font-display text-2xl text-pine">managr</p>

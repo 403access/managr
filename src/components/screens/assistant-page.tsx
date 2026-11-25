@@ -580,17 +580,15 @@ export function AssistantPageScreen({ web, tools, mcpUrl }: { web: boolean; tool
   return (
     <>
       <div
-        className={
-          inline && activePanel
-            ? "grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem] lg:items-start"
-            : "grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start"
-        }
+        className={`grid lg:min-h-0 lg:flex-1 lg:grid-rows-[minmax(0,1fr)] ${
+          inline && activePanel ? "gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]" : "gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]"
+        }`}
       >
         <Assistant variant="page" />
         {inline && activePanel ? (
-          <aside className="min-w-0 lg:sticky lg:top-4 lg:self-start">{activePanel}</aside>
+          <aside className="min-w-0 lg:flex lg:min-h-0 lg:flex-col lg:*:h-full lg:*:max-h-full lg:*:rounded-none lg:*:border-y-0 lg:*:border-r-0 lg:*:shadow-none">{activePanel}</aside>
         ) : (
-          <aside className="grid gap-3">
+          <aside className="grid content-start gap-3 lg:min-h-0 lg:content-stretch lg:grid-rows-[auto_auto_auto_1fr] lg:overflow-y-auto lg:*:rounded-none lg:*:border-r-0 lg:*:first:border-t-0 lg:*:last:border-b-0">
             <Card>
               <h2 className="text-base">{t("assistantPage.settings")}</h2>
               <dl className="mt-3 grid gap-3">

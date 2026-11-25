@@ -416,7 +416,7 @@ export function Assistant({ variant = "popover" }: { variant?: "popover" | "page
           aria-label={t("assistant.title")}
           className={
             page
-              ? "flex h-[70dvh] min-h-[28rem] flex-col overflow-hidden rounded-2xl border border-line bg-card shadow-sm md:h-[calc(100dvh-12rem)] md:min-h-[32rem]"
+              ? "flex h-[70dvh] min-h-[28rem] flex-col overflow-hidden rounded-2xl border border-line bg-card shadow-sm md:h-[calc(100dvh-12rem)] md:min-h-[32rem] lg:h-full lg:min-h-0 lg:rounded-none lg:border-y-0 lg:border-l-0 lg:shadow-none"
               : "fixed inset-x-3 bottom-20 z-50 flex max-h-[78dvh] flex-col overflow-hidden rounded-2xl border border-line bg-card shadow-2xl shadow-ink/25 md:inset-x-auto md:right-6 md:bottom-24 md:w-[27rem] md:max-h-[42rem]"
           }
         >
