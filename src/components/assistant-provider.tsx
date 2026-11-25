@@ -8,6 +8,7 @@ import { needsApproval } from "@/domain/assistant-writes";
 import {
   MCP_SERVER,
   type Catalog,
+  type CatalogModel,
   type Message,
   type Selection,
   type Settings,
@@ -39,7 +40,31 @@ const AssistantContext = createContext<AssistantContextValue | null>(null);
 const MessagesContext = createContext<Message[] | null>(null);
 
 const MODEL_STORAGE_KEY = "managr-assistant-model";
+/** The run the panel is following, so a reload can reattach to it. */
+const RUN_STORAGE_KEY = "managr-assistant-run";
 let nextId = 1;
+
+type StoredRun = { id: string; startedAt: number };
+
+function readStoredRun(): StoredRun | null {
+  try {
+    const raw = window.localStorage.getItem(RUN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredRun>;
+    return typeof parsed.id === "string" && typeof parsed.startedAt === "number" ? { id: parsed.id, startedAt: parsed.startedAt } : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeRun(run: StoredRun | null): void {
+  try {
+    if (run) window.localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(run));
+    else window.localStorage.removeItem(RUN_STORAGE_KEY);
+  } catch {
+    // A private window may refuse storage; a reload then cannot reattach.
+  }
+}
 
 function readStoredSelection(): Selection | null {
   try {
@@ -80,7 +105,20 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /** The server-side run being followed; Stop ends it there. */
+  const runIdRef = useRef<string | null>(null);
+  /** Set while the page unloads: the run goes on and a reload reattaches. */
+  const leavingRef = useRef(false);
+  const resumedRef = useRef(false);
   const pending = streaming !== null;
+
+  useEffect(() => {
+    const leave = () => {
+      leavingRef.current = true;
+    };
+    window.addEventListener("pagehide", leave);
+    return () => window.removeEventListener("pagehide", leave);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -173,7 +211,31 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     }
   }, [catalog, selection]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      // Unmounting only stops following; the run keeps going on the server.
+      leavingRef.current = true;
+      abortRef.current?.abort();
+    },
+    [],
+  );
+
+  // After a reload, reattach to the run that was still answering. The question
+  // is already in the stored history; the replay rebuilds the answer so far.
+  useEffect(() => {
+    if (!restored || resumedRef.current) return;
+    resumedRef.current = true;
+    const stored = readStoredRun();
+    if (!stored) return;
+    void follow(null, {
+      startedAt: stored.startedAt,
+      promptModel: null,
+      retryBackup: null,
+      runId: stored.id,
+    });
+    // follow reads the latest state through setters; it runs once per page load.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restored]);
 
   function chooseSelection(next: Selection) {
     setSelection(next);
@@ -186,6 +248,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   }
 
   function abort() {
+    const runId = runIdRef.current;
+    if (runId) void fetch(`/api/assistant/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }).catch(() => undefined);
     abortRef.current?.abort();
   }
 
@@ -237,11 +301,44 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       setDraft("");
     }
     setError("");
+    // An assistant turn that only ran tools has no text; it adds nothing to
+    // the model's context. Keep the request near the stored history size.
+    const turns = history
+      .filter((message) => message.role === "user" || message.content.trim().length > 0)
+      .slice(-40)
+      .map(({ role, content: text }) => ({ role, content: text }));
+    await follow(
+      (signal) =>
+        fetch("/api/assistant", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            messages: turns,
+            ...(selection ? { selection } : {}),
+          }),
+          signal,
+        }),
+      { startedAt, promptModel, retryBackup, runId: null },
+    );
+  }
+
+  /**
+   * Read one run's events into the streaming state and commit the answer when
+   * the run ends. `start` begins a new run; with `meta.runId` the panel
+   * reattaches to a running one instead.
+   */
+  async function follow(
+    start: ((signal: AbortSignal) => Promise<Response>) | null,
+    meta: { startedAt: number; promptModel: CatalogModel | null; retryBackup: Message[] | null; runId: string | null },
+  ) {
+    const { startedAt, promptModel, retryBackup } = meta;
+    runIdRef.current = meta.runId;
+    let stopped = false;
     let answer = "";
     let steps: Step[] = [];
     let stepSeq = 0;
     let errorText = "";
-    let modelInfo: { name: string; providerID?: string; modelID?: string; baseUrl: string; local: boolean; protocol?: "openai" | "anthropic" } | null =
+    let modelInfo: { name: string; providerID?: string; modelID?: string; baseUrl: string; local: boolean; protocol?: "openai" | "anthropic" | "claude-cli" } | null =
       null;
     let proposal: Proposal | null = null;
     let plan: PlanStepView[] = [];
@@ -262,60 +359,64 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     abortRef.current = controller;
 
     try {
-      // An assistant turn that only ran tools has no text; it adds nothing to
-      // the model's context. Keep the request near the stored history size.
-      const turns = history
-        .filter((message) => message.role === "user" || message.content.trim().length > 0)
-        .slice(-40)
-        .map(({ role, content: text }) => ({ role, content: text }));
-      const response = await fetch("/api/assistant", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          messages: turns,
-          ...(selection ? { selection } : {}),
-        }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
+      let runId = meta.runId;
+      if (!runId && start) {
+        const response = await start(controller.signal);
         const data = await response.json().catch(() => ({}));
-        if (data.notConfigured) {
-          setSettings((current) => ({
-            configured: false,
-            model: data.model ?? "",
-            baseUrl: data.baseUrl ?? "",
-            local: true,
-            web: current?.web,
-          }));
+        if (!response.ok || typeof data.runId !== "string") {
+          if (data.notConfigured) {
+            setSettings((current) => ({
+              configured: false,
+              model: data.model ?? "",
+              baseUrl: data.baseUrl ?? "",
+              local: true,
+              web: current?.web,
+            }));
+          }
+          errorText = typeof data.error === "string" ? data.error : t("assistant.failed");
+        } else {
+          runId = data.runId as string;
         }
-        errorText = typeof data.error === "string" ? data.error : t("assistant.failed");
-      } else if (!response.body) {
-        errorText = t("assistant.failed");
-      } else {
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
+      }
+      if (runId) {
+        runIdRef.current = runId;
+        storeRun({ id: runId, startedAt });
         let sawReply = false;
+        let after = 0;
+        let failures = 0;
+        // Poll instead of holding one long response open: each answer is short
+        // and complete, so a web filter that buffers whole responses (Sophos
+        // does, for browsers) cannot hold the answer back until the end.
         for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let newline = buffer.indexOf("\n");
-          while (newline !== -1) {
-            const line = buffer.slice(0, newline).trim();
-            buffer = buffer.slice(newline + 1);
-            newline = buffer.indexOf("\n");
-            if (!line) continue;
-            let event: StreamEvent;
-            try {
-              event = JSON.parse(line) as StreamEvent;
-            } catch {
-              continue;
+          let page: { events: StreamEvent[]; next: number; done: boolean };
+          try {
+            const response = await fetch(`/api/assistant/runs/${encodeURIComponent(runId)}?after=${after}`, {
+              signal: controller.signal,
+              cache: "no-store",
+            });
+            if (response.status === 404) {
+              const data = await response.json().catch(() => ({}));
+              errorText = typeof data.error === "string" ? data.error : t("assistant.failed");
+              break;
             }
+            if (!response.ok) throw new Error(`poll ${response.status}`);
+            page = await response.json();
+            failures = 0;
+          } catch (caught) {
+            if (controller.signal.aborted) throw caught;
+            // A dropped connection or a restarting desk: try again for a while.
+            failures += 1;
+            if (failures > 8) throw caught;
+            await new Promise((resolve) => setTimeout(resolve, Math.min(4_000, 250 * 2 ** failures)));
+            continue;
+          }
+          for (const event of page.events) {
             if (proposal && event.type !== "model" && event.type !== "proposal") {
               clearProposal();
             }
-            if (event.type === "model") {
+            if (event.type === "stopped") {
+              stopped = true;
+            } else if (event.type === "model") {
               modelInfo = {
                 name: event.model,
                 providerID: event.providerID,
@@ -356,6 +457,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
               errorText = event.message;
             }
           }
+          after = page.next;
+          if (page.done) break;
         }
         if (!sawReply && !answer && steps.length === 0 && !errorText) errorText = t("assistant.failed");
       }
@@ -363,6 +466,12 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (!controller.signal.aborted) errorText = t("assistant.failed");
     } finally {
       abortRef.current = null;
+      // The page is going away: the run goes on, and the next page load
+      // reattaches to it. Nothing is committed from a half-read stream.
+      if (leavingRef.current) return;
+      runIdRef.current = null;
+      storeRun(null);
+      if (controller.signal.aborted) stopped = true;
       if (answer || steps.length > 0) {
         const providerName = modelInfo?.providerID
           ? (catalog?.models.find(
@@ -379,7 +488,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
           local: modelInfo?.local ?? promptModel?.local ?? settings?.local,
           mcpServer: MCP_SERVER,
           toolCalls: steps.length,
-          status: controller.signal.aborted ? "stopped" : errorText ? "error" : "ok",
+          status: stopped ? "stopped" : errorText ? "error" : "ok",
         };
         setMessages((current) => [
           ...current,

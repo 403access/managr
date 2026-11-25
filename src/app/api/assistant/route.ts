@@ -10,6 +10,19 @@ import {
 } from "@/server/assistant";
 import { webEnabled } from "@/server/web";
 import { createApprovalGate } from "@/server/approvals";
+import { startRun } from "@/server/assistant-runs";
+
+/**
+ * The Claude Code CLI reaches the desk tools through this server's own MCP
+ * endpoint, on the loopback address and the port this request came in on.
+ */
+function mcpUrlFor(request: Request): string {
+  const explicit = process.env.MANAGR_MCP_URL?.trim();
+  if (explicit) return explicit;
+  const url = new URL(request.url);
+  const port = url.port || process.env.PORT?.trim() || "3000";
+  return `http://127.0.0.1:${port}/api/mcp`;
+}
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -57,6 +70,7 @@ export async function POST(request: Request) {
   let settings: ResolvedAssistantSettings;
   try {
     settings = await resolveAssistantSettings(parsed.data.selection);
+    if (settings.protocol === "claude-cli") settings = { ...settings, mcpUrl: mcpUrlFor(request) };
   } catch (error) {
     if (error instanceof AssistantNotConfigured) {
       const env = assistantSettings();
@@ -72,57 +86,25 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "The assistant failed.", notConfigured: false }, { status: 503 });
   }
 
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (event: unknown) => {
-        try {
-          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
-        } catch {
-          // The client went away; the loop stops when the request signal aborts.
-        }
-      };
-      send({
-        type: "model",
-        model: settings.displayName,
-        baseUrl: settings.baseUrl,
-        local: settings.local,
-        protocol: settings.protocol,
-        providerID: settings.providerID,
-        modelID: settings.modelID,
-      });
-      try {
-        for await (const event of streamAssistant(
-          parsed.data.messages,
-          request.signal,
-          settings,
-          createApprovalGate(request.signal),
-        )) {
-          send(event);
-        }
-      } catch (error) {
-        if (!request.signal.aborted) {
-          console.error(error);
-          send({
-            type: "error",
-            message: error instanceof AssistantNotConfigured || error instanceof Error ? error.message : "The assistant failed.",
-          });
-        }
-      } finally {
-        try {
-          controller.close();
-        } catch {
-          // Already closed by the runtime.
-        }
-      }
-    },
+  const resolved = settings;
+  const messages = parsed.data.messages;
+  // The run belongs to the server, not to this request: a reload or a dropped
+  // connection only stops following it. The panel stops it explicitly.
+  const runId = startRun(async (emit, signal) => {
+    emit({
+      type: "model",
+      model: resolved.displayName,
+      baseUrl: resolved.baseUrl,
+      local: resolved.local,
+      protocol: resolved.protocol,
+      providerID: resolved.providerID,
+      modelID: resolved.modelID,
+    });
+    for await (const event of streamAssistant(messages, signal, resolved, createApprovalGate(signal))) {
+      emit(event);
+    }
   });
 
-  return new Response(stream, {
-    headers: {
-      "content-type": "application/x-ndjson; charset=utf-8",
-      "cache-control": "no-store, no-transform",
-      "x-accel-buffering": "no",
-    },
-  });
+  // The panel polls GET /api/assistant/runs/{runId} for the events.
+  return NextResponse.json({ runId }, { headers: { "cache-control": "no-store" } });
 }

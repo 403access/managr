@@ -10,6 +10,7 @@
     "docs": "bun --cwd website start --port 3001",
     "docs:build": "bun --cwd website build",
     "test": "vitest run",
+    "test:e2e": "next build && vitest run --config vitest.e2e.config.ts",
     "typecheck": "tsc --noEmit && bun --cwd website typecheck",
     "db:status": "tsx scripts/databases.ts status",
     "db:demo": "tsx scripts/databases.ts use demo",

@@ -278,7 +278,8 @@ function contextHint(tokens?: number): string | undefined {
 }
 
 /** The protocol is a property of the provider, so the panel can name it plainly. */
-function protocolLabel(protocol: "openai" | "anthropic", t: Translate): string {
+function protocolLabel(protocol: "openai" | "anthropic" | "claude-cli", t: Translate): string {
+  if (protocol === "claude-cli") return t("assistant.protocolClaudeCli");
   return protocol === "anthropic" ? t("assistant.protocolAnthropic") : t("assistant.protocolOpenai");
 }
 
@@ -349,7 +350,11 @@ export function Assistant({ variant = "popover" }: { variant?: "popover" | "page
       description: [
         provider.local ? t("assistant.providerLocal") : t("assistant.providerRemote"),
         provider.modelCount > 0 ? t("assistant.providerModelCount", { count: provider.modelCount }) : t("assistant.providerNoModels"),
-        provider.id === "env" ? t("assistant.providerFromEnv") : provider.id,
+        provider.id === "env"
+          ? t("assistant.providerFromEnv")
+          : provider.id === "claude-cli"
+            ? t("assistant.providerFromClaudeCli")
+            : provider.id,
       ].join(" · "),
       disabled: provider.modelCount === 0,
     };
@@ -520,7 +525,7 @@ MANAGR_AI_API_KEY=…`}</pre>
             ) : (
               <ol className="grid gap-3">
                 {messages.map((message) => (
-                  <li key={message.id} className={message.role === "user" ? "justify-self-end" : ""}>
+                  <li key={message.id} data-chat-role={message.role} className={message.role === "user" ? "justify-self-end" : ""}>
                     {message.role === "user" ? (
                       <>
                         <div className="max-w-[95%] rounded-2xl bg-pine px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap text-paper">{message.content}</div>
@@ -548,15 +553,23 @@ MANAGR_AI_API_KEY=…`}</pre>
                   </li>
                 ))}
                 {streaming ? (
-                  <li>
+                  <li data-chat-role="streaming">
                     <div className="max-w-[95%] rounded-2xl border border-line bg-white px-3 py-2 text-sm">
                       {streaming.plan?.length ? <PlanBar plan={streaming.plan} className="mb-2" /> : null}
                       {streaming.steps.length > 0 ? <Steps steps={streaming.steps} /> : null}
                       {streaming.proposal ? <ProposalCard key={streaming.proposal.id} proposal={streaming.proposal} /> : null}
-                      {streaming.steps.length === 0 && !streaming.plan?.length && !streaming.proposal && !streaming.content ? (
-                        <p className="text-muted">{t("assistant.thinking")}</p>
+                      {/* Some providers send the answer in one piece after a tool step
+                          (Claude Code does), so keep saying the model is working until text arrives. */}
+                      {!streaming.proposal && !streaming.content ? (
+                        <p className={`text-muted ${streaming.steps.length > 0 || streaming.plan?.length ? "mt-2 animate-pulse" : ""}`}>
+                          {t("assistant.thinking")}
+                        </p>
                       ) : null}
-                      {streaming.content ? <Markdown text={streaming.content} className="mt-2" /> : null}
+                      {streaming.content ? (
+                        <div data-chat-streaming-text>
+                          <Markdown text={streaming.content} className="mt-2" />
+                        </div>
+                      ) : null}
                     </div>
                   </li>
                 ) : null}

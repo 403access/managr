@@ -16,6 +16,7 @@ import { changeLabels } from "./change-labels";
 import type { PlanStep } from "@/domain/assistant-plan";
 import { needsApproval, openAiTools, anthropicTools, runTool, findTool } from "./tools";
 import { webEnabled } from "./web";
+import { CLAUDE_CLI_PROVIDER, claudeCliSnapshot, streamClaudeCli } from "./claude-cli";
 
 export type { AssistantCatalog, AssistantSelection } from "./opencode";
 
@@ -29,7 +30,7 @@ export type AssistantSettings = {
 
 export type ResolvedAssistantSettings = AssistantSettings & {
   displayName: string;
-  source: "env" | "opencode";
+  source: "env" | "opencode" | "claude-cli";
   providerID?: string;
   modelID?: string;
   /** The wire protocol of the endpoint. The environment setting is OpenAI-only. */
@@ -38,6 +39,8 @@ export type ResolvedAssistantSettings = AssistantSettings & {
   maxOutput?: number;
   apiKey?: string;
   headers?: Record<string, string>;
+  /** The desk's MCP endpoint, which the Claude Code CLI calls for its tools. */
+  mcpUrl?: string;
 };
 
 export type AssistantTurn = { role: "user" | "assistant"; content: string };
@@ -98,12 +101,40 @@ function fromOpencode(model: ResolvedOpencodeModel): ResolvedAssistantSettings {
   };
 }
 
+function fromClaudeCli(modelID: string, name: string): ResolvedAssistantSettings {
+  return {
+    baseUrl: "claude",
+    model: modelID,
+    hasKey: true,
+    local: false,
+    displayName: name,
+    source: "claude-cli",
+    providerID: CLAUDE_CLI_PROVIDER,
+    modelID,
+    protocol: "claude-cli",
+  };
+}
+
+async function resolveClaudeCli(selection?: AssistantSelection): Promise<ResolvedAssistantSettings | null> {
+  const catalog = await claudeCliSnapshot();
+  if (!catalog.available) return null;
+  const wanted = selection ?? catalog.default;
+  const model = catalog.models.find((candidate) => candidate.modelID === wanted?.modelID);
+  return model ? fromClaudeCli(model.modelID, model.name) : null;
+}
+
 /**
  * Prefer an explicit choice from the panel, then the environment, then the local
- * opencode installation. The environment stays a working fallback when opencode
- * is not installed, for example inside the Docker image.
+ * opencode installation, then the Claude Code CLI. The environment stays a working
+ * fallback when neither is installed, for example inside the Docker image.
  */
 export async function resolveAssistantSettings(selection?: AssistantSelection): Promise<ResolvedAssistantSettings> {
+  if (selection?.providerID === CLAUDE_CLI_PROVIDER) {
+    const claude = await resolveClaudeCli(selection);
+    if (claude) return claude;
+    throw new AssistantModelNotFound("The selected model is not available in Claude Code.");
+  }
+
   if (selection?.providerID === "env") {
     const env = envResolved();
     if (env) return env;
@@ -126,18 +157,23 @@ export async function resolveAssistantSettings(selection?: AssistantSelection): 
     const model = resolveOpencodeModel(snapshot.models, snapshot.providers, snapshot.credentials, fallback);
     if (model) return fromOpencode(model);
   }
+  const claude = await resolveClaudeCli();
+  if (claude) return claude;
   if (!snapshot.available) {
-    throw new AssistantNotConfigured("opencode is not available. Start opencode or set MANAGR_AI_MODEL.");
+    throw new AssistantNotConfigured("Neither opencode nor Claude Code is available. Install one of them or set MANAGR_AI_MODEL.");
   }
   throw new AssistantNotConfigured("No model is configured. Set MANAGR_AI_MODEL and, if needed, MANAGR_AI_BASE_URL.");
 }
 
 /** The catalog the panel shows. It never contains a credential. */
 export async function assistantCatalog(): Promise<AssistantCatalog> {
-  const snapshot = await opencodeSnapshot();
+  const [snapshot, claude] = await Promise.all([opencodeSnapshot(), claudeCliSnapshot()]);
   const env = envResolved();
-  const providers = snapshot.catalog.providers.filter((provider) => provider.id !== "env");
-  const models = [...snapshot.catalog.models];
+  const providers = [
+    ...snapshot.catalog.providers.filter((provider) => provider.id !== "env" && provider.id !== CLAUDE_CLI_PROVIDER),
+    ...claude.providers,
+  ];
+  const models = [...snapshot.catalog.models.filter((model) => model.providerID !== CLAUDE_CLI_PROVIDER), ...claude.models];
   if (env) {
     providers.unshift({ id: "env", name: "MANAGR_AI_*", protocol: "openai", local: env.local, modelCount: 1 });
     models.unshift({
@@ -150,12 +186,13 @@ export async function assistantCatalog(): Promise<AssistantCatalog> {
       local: env.local,
     });
   }
+  const available = snapshot.available || claude.available || Boolean(env);
   return {
-    available: snapshot.available || Boolean(env),
-    error: snapshot.available || env ? undefined : snapshot.error,
+    available,
+    error: available ? undefined : snapshot.error,
     providers,
     models,
-    default: env ? { providerID: "env", modelID: env.model } : snapshot.catalog.default,
+    default: env ? { providerID: "env", modelID: env.model } : (snapshot.catalog.default ?? claude.default),
   };
 }
 
@@ -500,6 +537,19 @@ export async function* streamAssistant(
   const settings = resolved ?? (await resolveAssistantSettings());
   if (!settings.model) {
     throw new AssistantNotConfigured("No model is configured. Set MANAGR_AI_MODEL and, if needed, MANAGR_AI_BASE_URL.");
+  }
+  if (settings.protocol === "claude-cli") {
+    yield* streamClaudeCli({
+      model: settings.model,
+      system: `${systemPrompt()}
+
+The desk tools reach you through MCP as mcp__managr__<tool>, for example mcp__managr__update_plan. They are your only tools.`,
+      turns: turns.slice(-MAX_MESSAGES),
+      mcpUrl: settings.mcpUrl,
+      signal,
+      gate,
+    });
+    return;
   }
   const history: HistoryTurn[] = turns
     .slice(-MAX_MESSAGES)

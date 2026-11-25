@@ -37,8 +37,11 @@ export type OpencodeCredential = {
   value?: { type?: string; key?: string; access?: string; expires?: number };
 };
 
-/** How managr talks to a provider. Both protocols carry the same tool calls. */
-export type ChatProtocol = "openai" | "anthropic";
+/**
+ * How managr talks to a provider. The HTTP protocols carry the same tool calls;
+ * `claude-cli` runs the local Claude Code CLI, which calls the desk's MCP tools.
+ */
+export type ChatProtocol = "openai" | "anthropic" | "claude-cli";
 
 export type AssistantProvider = {
   id: string;

@@ -8,7 +8,7 @@ import { useAssistantMessages } from "@/components/assistant-provider";
 import { useI18n } from "@/components/locale-provider";
 import { SidePanel } from "@/components/side-panel";
 import { useDetailSidebarMode } from "@/components/settings-provider";
-import { Card, PageHeader, inputClass } from "@/components/ui";
+import { Card, inputClass } from "@/components/ui";
 import { useWideLayout } from "@/components/use-wide-layout";
 import type { MessageKey } from "@/i18n";
 
@@ -579,7 +579,6 @@ export function AssistantPageScreen({ web, tools, mcpUrl }: { web: boolean; tool
 
   return (
     <>
-      <PageHeader title={t("assistantPage.title")} lede={t("assistantPage.lede")} />
       <div
         className={
           inline && activePanel

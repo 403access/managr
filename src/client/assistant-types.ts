@@ -10,7 +10,7 @@ export type Settings = { configured: boolean; model: string; baseUrl: string; lo
 export type Selection = { providerID: string; modelID: string };
 
 /** How managr talks to a provider. */
-export type ChatProtocol = "openai" | "anthropic";
+export type ChatProtocol = "openai" | "anthropic" | "claude-cli";
 
 export type CatalogProvider = {
   id: string;
@@ -51,6 +51,8 @@ export type ProposalChange = {
 export type Proposal = { id: string; changes: ProposalChange[] };
 
 export type StreamEvent =
+  /** The run was stopped on the server. */
+  | { type: "stopped" }
   | { type: "model"; model: string; baseUrl: string; local: boolean; providerID?: string; modelID?: string; protocol?: ChatProtocol }
   | { type: "delta"; text: string }
   | { type: "reset" }
