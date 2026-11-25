@@ -421,34 +421,28 @@ export function Assistant({ variant = "popover" }: { variant?: "popover" | "page
           }
         >
           <header className="border-b border-line px-4 py-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-lg leading-tight">{t("assistant.title")}</h2>
-                <p className="mt-0.5 truncate text-xs text-muted">{modelStatus}</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {messages.length > 0 ? (
-                  <button type="button" className="rounded-full px-2 py-1 text-xs text-muted hover:text-ink disabled:opacity-50" onClick={clear} disabled={pending}>
-                    {t("assistant.newChat")}
-                  </button>
-                ) : null}
-                {page ? null : (
+            {/* The page has no title row; the floating panel keeps its title, page link, and close button. */}
+            {page ? null : (
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-lg leading-tight">{t("assistant.title")}</h2>
+                  <p className="mt-0.5 truncate text-xs text-muted">{modelStatus}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
                   <Link href="/assistant" className="rounded-full px-2 py-1 text-xs font-medium text-pine hover:underline">
                     {t("assistant.openPage")}
                   </Link>
-                )}
-                {page ? null : (
                   <button type="button" className="grid size-9 place-items-center rounded-full text-muted hover:text-ink" onClick={() => setOpen(false)} aria-label={t("assistant.close")}>
                     <svg viewBox="0 0 24 24" className="size-4" aria-hidden="true">
                       <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
                     </svg>
                   </button>
-                )}
+                </div>
               </div>
-            </div>
-            {catalog === null ? <p className="mt-2 text-[11px] text-muted">{t("assistant.modelsLoading")}</p> : null}
+            )}
+            {catalog === null ? <p className={`${page ? "" : "mt-2"} text-[11px] text-muted`}>{t("assistant.modelsLoading")}</p> : null}
             {hasChoices ? (
-              <div className="mt-3 grid grid-cols-[minmax(0,0.56fr)_minmax(0,1fr)] gap-2">
+              <div className={`${page ? "" : "mt-3"} grid grid-cols-[minmax(0,0.56fr)_minmax(0,1fr)] gap-2`}>
                 <Combobox
                   label={t("assistant.provider")}
                   value={providerID}
@@ -603,15 +597,22 @@ MANAGR_AI_API_KEY=…`}</pre>
             />
             <div className="mt-2 flex items-center justify-between gap-2">
               <p className="text-[11px] leading-tight text-muted">{t("assistant.footer")}</p>
-              {pending ? (
-                <button type="button" className={buttonClass("quiet")} onClick={abort}>
-                  {t("assistant.stop")}
-                </button>
-              ) : (
-                <button type="submit" className={buttonClass()} disabled={!draft.trim()}>
-                  {t("assistant.send")}
-                </button>
-              )}
+              <div className="flex shrink-0 items-center gap-2">
+                {messages.length > 0 ? (
+                  <button type="button" className={buttonClass("quiet")} onClick={clear} disabled={pending}>
+                    {t("assistant.newChat")}
+                  </button>
+                ) : null}
+                {pending ? (
+                  <button type="button" className={buttonClass("quiet")} onClick={abort}>
+                    {t("assistant.stop")}
+                  </button>
+                ) : (
+                  <button type="submit" className={buttonClass()} disabled={!draft.trim()}>
+                    {t("assistant.send")}
+                  </button>
+                )}
+              </div>
             </div>
           </form>
         </section>
