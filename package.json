@@ -19,6 +19,7 @@
     "db:prod:init": "tsx scripts/databases.ts init production",
     "db:time-activities": "tsx scripts/migrate-time-activities.ts",
     "data:bank-codes": "tsx scripts/build-bank-codes.ts",
+    "qonto:check": "tsx scripts/qonto-check.ts",
     "docker:restart": "docker compose up --build -d",
     "docker:restart:desk": "docker compose up --build -d desk",
     "docker:restart:site": "docker compose up --build -d site",
