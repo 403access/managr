@@ -149,8 +149,8 @@ describe("tool registry", () => {
     const analytics = data<{ totals: { minutes: number }; typeRows: unknown[] }>(await runTool("read_analytics", {}));
     expect(analytics.totals.minutes).toBeGreaterThan(0);
     expect(analytics.typeRows.length).toBeGreaterThan(0);
-    const bank = data<{ connection: unknown; accounts: unknown[] }>(await runTool("read_bank", {}));
-    expect(bank.connection).toBeNull();
+    const bank = data<{ connections: unknown[]; accounts: unknown[] }>(await runTool("read_bank", {}));
+    expect(bank.connections).toEqual([]);
     expect(bank.accounts).toEqual([]);
     const org = data<{ roots: { firstName: string }[]; total: number }>(await runTool("read_org", {}));
     expect(org.total).toBeGreaterThan(0);

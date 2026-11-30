@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lookupGermanBank } from "@/domain/bank-codes";
+import { lookupBankByCode, lookupGermanBank } from "@/domain/bank-codes";
 import { germanBankCode, isValidIban } from "@/domain/iban";
 
 describe("German bank code lookup", () => {
@@ -25,5 +25,15 @@ describe("German bank code lookup", () => {
     expect(lookupGermanBank("AT611904300234573201")).toBeNull();
     expect(lookupGermanBank("DE93999999990000000001")).toBeNull();
     expect(lookupGermanBank("")).toBeNull();
+  });
+
+  it("resolves the BIC and name directly from a Bankleitzahl", () => {
+    expect(lookupBankByCode("60450050")).toEqual({
+      bic: "SOLADES1LBG",
+      name: "Kreissparkasse Ludwigsburg",
+    });
+    expect(lookupBankByCode(" 60450050 ")).toEqual({ bic: "SOLADES1LBG", name: "Kreissparkasse Ludwigsburg" });
+    expect(lookupBankByCode("123")).toBeNull();
+    expect(lookupBankByCode("")).toBeNull();
   });
 });

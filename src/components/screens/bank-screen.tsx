@@ -2,10 +2,18 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { disconnectBank, saveBankConnection, syncBank } from "@/server/actions";
+import {
+  disconnectBank,
+  disconnectFintsBank,
+  saveBankConnection,
+  saveFintsBankConnection,
+  syncBank,
+  syncFintsBank,
+} from "@/server/actions";
 import type { bankView } from "@/server/views";
 import { formatDate } from "@/domain/calendar";
 import { formatEuro } from "@/domain/money";
+import { KREISSPARKASSE_LUDWIGSBURG } from "@/domain/fints";
 import { queryKeys, viewPath } from "@/client/query-keys";
 import { ActionForm, SubmitButton } from "@/components/action-form";
 import { useI18n } from "@/components/locale-provider";
@@ -15,6 +23,9 @@ import { Card, Disclaimer, Empty, Field, PageHeader, Pill, SelectInput, Stat, Te
 type Bank = ReturnType<typeof bankView>;
 type Account = Bank["accounts"][number];
 type Transaction = Bank["transactions"][number];
+type Connection = Bank["connections"][number];
+type QontoConnection = Extract<Connection, { provider: "qonto" }>;
+type FintsConnection = Extract<Connection, { provider: "fints" }>;
 
 const STATUSES = ["completed", "pending", "declined", "reversed"] as const;
 
@@ -43,7 +54,20 @@ function yearLinkClass(active: boolean): string {
   }`;
 }
 
-function ConnectForm({ connection }: { connection: Bank["connection"] }) {
+function ConnectionError({ connection }: { connection: Connection }) {
+  const { t, tx } = useI18n();
+  if (!connection.lastError) return null;
+  return (
+    <div className="mb-4 rounded-xl border border-clay/40 bg-clay/5 p-3">
+      <p role="alert" className="text-sm text-clay">
+        {t("bank.connectionError", { error: tx(connection.lastError) })}
+      </p>
+      <p className="mt-1 text-xs text-muted">{t("bank.connectionErrorHint")}</p>
+    </div>
+  );
+}
+
+function QontoConnectForm({ connection }: { connection: QontoConnection | null }) {
   const { t } = useI18n();
   return (
     <ActionForm action={saveBankConnection}>
@@ -89,11 +113,71 @@ function ConnectForm({ connection }: { connection: Bank["connection"] }) {
   );
 }
 
-function ConnectCard() {
+function FintsConnectForm({ connection }: { connection: FintsConnection | null }) {
+  const { t } = useI18n();
+  return (
+    <ActionForm action={saveFintsBankConnection}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={t("bank.fintsBankCode")} hint={t("bank.fintsBankCodeHint")}>
+          <TextInput
+            name="bankId"
+            defaultValue={connection?.bankId ?? KREISSPARKASSE_LUDWIGSBURG.bankCode}
+            autoComplete="off"
+            required
+          />
+        </Field>
+        <Field label={t("bank.fintsUrl")}>
+          <TextInput
+            name="bankUrl"
+            defaultValue={connection?.bankUrl ?? KREISSPARKASSE_LUDWIGSBURG.fintsUrl}
+            autoComplete="off"
+            required
+          />
+        </Field>
+        <Field label={t("bank.fintsUserId")} hint={t("bank.fintsUserIdHint")}>
+          <TextInput name="userId" defaultValue={connection?.login ?? ""} autoComplete="off" required />
+        </Field>
+        <Field
+          label={t("bank.fintsPin")}
+          hint={
+            connection
+              ? `${t("bank.fintsPinStored", { hint: connection.secretHint })} ${t("bank.fintsKeepPin")}`
+              : t("bank.fintsPinHint")
+          }
+        >
+          <TextInput
+            type="password"
+            name="pin"
+            placeholder={connection?.secretHint ?? ""}
+            autoComplete="new-password"
+            required={!connection}
+          />
+        </Field>
+        <Field label={t("bank.fintsCustomerId")} hint={t("bank.fintsCustomerIdHint")}>
+          <TextInput name="customerId" defaultValue={connection?.customerId ?? ""} autoComplete="off" />
+        </Field>
+        <Field label={t("bank.fintsProductId")} hint={t("bank.fintsProductIdHint")}>
+          <TextInput name="productId" defaultValue={connection?.productId ?? ""} autoComplete="off" required />
+        </Field>
+        <Field label={t("bank.fintsProductVersion")}>
+          <TextInput name="productVersion" defaultValue={connection?.productVersion || "1.0"} autoComplete="off" />
+        </Field>
+      </div>
+      <SubmitButton pendingLabel={t("bank.syncing")}>
+        {connection ? t("bank.saveConnection") : t("bank.connect")}
+      </SubmitButton>
+    </ActionForm>
+  );
+}
+
+function QontoConnectCard() {
   const { t } = useI18n();
   return (
     <Card>
-      <h2 className="text-2xl">{t("bank.connectTitle")}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xl">{t("bank.connectTitle")}</h3>
+        <Pill tone="main">Qonto</Pill>
+      </div>
       <p className="mt-2 text-sm leading-relaxed text-muted">{t("bank.connectLede")}</p>
       <ol className="mt-3 grid gap-1 text-sm leading-relaxed">
         <li>1. {t("bank.connectStep1")}</li>
@@ -101,9 +185,133 @@ function ConnectCard() {
         <li>3. {t("bank.connectStep3")}</li>
       </ol>
       <div className="mt-4">
-        <ConnectForm connection={null} />
+        <QontoConnectForm connection={null} />
       </div>
       <p className="mt-4 text-xs leading-relaxed text-muted">{t("bank.connectNote")}</p>
+    </Card>
+  );
+}
+
+function FintsConnectCard() {
+  const { t } = useI18n();
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xl">{t("bank.fintsConnectTitle")}</h3>
+        <Pill tone="main">FinTS</Pill>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted">{t("bank.fintsConnectLede")}</p>
+      <ol className="mt-3 grid gap-1 text-sm leading-relaxed">
+        <li>1. {t("bank.fintsStep1")}</li>
+        <li>2. {t("bank.fintsStep2")}</li>
+        <li>3. {t("bank.fintsStep3")}</li>
+      </ol>
+      <div className="mt-4">
+        <FintsConnectForm connection={null} />
+      </div>
+      <p className="mt-4 text-xs leading-relaxed text-muted">{t("bank.fintsNote")}</p>
+    </Card>
+  );
+}
+
+function QontoConnectionCard({ connection }: { connection: QontoConnection }) {
+  const { t } = useI18n();
+  const synced = timestamp(connection.lastSyncedAt);
+  const environment =
+    connection.environment === "sandbox" ? t("bank.environmentSandbox") : t("bank.environmentProduction");
+  return (
+    <Card>
+      <ConnectionError connection={connection} />
+      <details>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3">
+          <span>
+            <span className="block text-lg font-medium">{connection.orgName || connection.label}</span>
+            <span className="mt-1 block text-xs text-muted">
+              Qonto · {connection.login} · {environment}
+            </span>
+          </span>
+          <span className="text-sm font-medium text-pine">{t("bank.settingsEdit")}</span>
+        </summary>
+        <div className="mt-4 grid gap-4">
+          <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-muted">{t("bank.organization")}</dt>
+              <dd>{connection.orgName || "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.lastSync")}</dt>
+              <dd>{synced ?? t("bank.neverSynced")}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.login")}</dt>
+              <dd className="font-mono text-xs">{connection.login}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.secretKey")}</dt>
+              <dd className="font-mono text-xs">{connection.secretHint}</dd>
+            </div>
+          </dl>
+          <QontoConnectForm connection={connection} />
+          <div className="flex flex-wrap gap-2">
+            <ActionForm action={syncBank} compact>
+              <SubmitButton pendingLabel={t("bank.syncing")}>{t("bank.sync")}</SubmitButton>
+            </ActionForm>
+            <ActionForm action={disconnectBank} compact confirm={t("bank.disconnectConfirm")}>
+              <SubmitButton tone="danger">{t("bank.disconnect")}</SubmitButton>
+            </ActionForm>
+          </div>
+        </div>
+      </details>
+    </Card>
+  );
+}
+
+function FintsConnectionCard({ connection }: { connection: FintsConnection }) {
+  const { t } = useI18n();
+  const synced = timestamp(connection.lastSyncedAt);
+  return (
+    <Card>
+      <ConnectionError connection={connection} />
+      <details>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3">
+          <span>
+            <span className="block text-lg font-medium">{connection.orgName || connection.label}</span>
+            <span className="mt-1 block text-xs text-muted">
+              FinTS · {connection.login} · {connection.bankId}
+            </span>
+          </span>
+          <span className="text-sm font-medium text-pine">{t("bank.settingsEdit")}</span>
+        </summary>
+        <div className="mt-4 grid gap-4">
+          <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-xs text-muted">{t("bank.bank")}</dt>
+              <dd>{connection.orgName || "—"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.lastSync")}</dt>
+              <dd>{synced ?? t("bank.neverSynced")}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.fintsUserId")}</dt>
+              <dd className="font-mono text-xs">{connection.login}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted">{t("bank.fintsPin")}</dt>
+              <dd className="font-mono text-xs">{connection.secretHint}</dd>
+            </div>
+          </dl>
+          <FintsConnectForm connection={connection} />
+          <div className="flex flex-wrap gap-2">
+            <ActionForm action={syncFintsBank} compact>
+              <SubmitButton pendingLabel={t("bank.syncing")}>{t("bank.sync")}</SubmitButton>
+            </ActionForm>
+            <ActionForm action={disconnectFintsBank} compact confirm={t("bank.fintsDisconnectConfirm")}>
+              <SubmitButton tone="danger">{t("bank.disconnect")}</SubmitButton>
+            </ActionForm>
+          </div>
+        </div>
+      </details>
     </Card>
   );
 }
@@ -178,54 +386,8 @@ function TransactionRow({ row }: { row: Transaction }) {
   );
 }
 
-function ConnectionCard({ connection }: { connection: NonNullable<Bank["connection"]> }) {
-  const { t } = useI18n();
-  const synced = timestamp(connection.lastSyncedAt);
-  const environment =
-    connection.environment === "sandbox" ? t("bank.environmentSandbox") : t("bank.environmentProduction");
-  return (
-    <Card className="mt-6">
-      <details>
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3">
-          <span>
-            <span className="block text-lg font-medium">{t("bank.settings")}</span>
-            <span className="mt-1 block text-xs text-muted">
-              {connection.orgName || connection.label} · {connection.login} · {environment}
-            </span>
-          </span>
-          <span className="text-sm font-medium text-pine">{t("bank.settingsEdit")}</span>
-        </summary>
-        <div className="mt-4 grid gap-4">
-          <dl className="grid gap-2 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="text-xs text-muted">{t("bank.organization")}</dt>
-              <dd>{connection.orgName || "—"}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-muted">{t("bank.lastSync")}</dt>
-              <dd>{synced ?? t("bank.neverSynced")}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-muted">{t("bank.login")}</dt>
-              <dd className="font-mono text-xs">{connection.login}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-muted">{t("bank.secretKey")}</dt>
-              <dd className="font-mono text-xs">{connection.secretHint}</dd>
-            </div>
-          </dl>
-          <ConnectForm connection={connection} />
-          <ActionForm action={disconnectBank} compact confirm={t("bank.disconnectConfirm")}>
-            <SubmitButton tone="danger">{t("bank.disconnect")}</SubmitButton>
-          </ActionForm>
-        </div>
-      </details>
-    </Card>
-  );
-}
-
 function BankBody({ data }: { data: Bank }) {
-  const { t, tx, label } = useI18n();
+  const { t, label } = useI18n();
   const [accountId, setAccountId] = useState("all");
   const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
@@ -265,7 +427,8 @@ function BankBody({ data }: { data: Bank }) {
     return [...byDate.entries()];
   }, [rows]);
 
-  const synced = timestamp(data.connection?.lastSyncedAt ?? null);
+  const qonto = data.connections.find((connection): connection is QontoConnection => connection.provider === "qonto");
+  const fints = data.connections.find((connection): connection is FintsConnection => connection.provider === "fints");
   const range = data.all ? t("bank.allYears") : String(data.year);
   const filtered = Boolean(search.trim() || accountId !== "all" || status !== "all");
 
@@ -275,173 +438,160 @@ function BankBody({ data }: { data: Bank }) {
     setSearch("");
   }
 
-  if (!data.connection) {
-    return (
-      <>
-        <PageHeader title={t("bank.title")} lede={t("bank.lede")} />
-        <ConnectCard />
-        <div className="mt-4">
-          <Disclaimer>{t("bank.readOnly")}</Disclaimer>
-        </div>
-      </>
-    );
-  }
-
   return (
     <>
-      <PageHeader
-        title={t("bank.title")}
-        lede={t("bank.lede")}
-        action={
-          <div className="grid justify-items-end gap-1">
-            <ActionForm action={syncBank} compact>
-              <SubmitButton pendingLabel={t("bank.syncing")}>{t("bank.sync")}</SubmitButton>
-            </ActionForm>
-            <p className="text-xs text-muted">{synced ? t("bank.syncedAt", { when: synced }) : t("bank.neverSynced")}</p>
-          </div>
-        }
-      />
+      <PageHeader title={t("bank.title")} lede={t("bank.lede")} />
 
-      {data.connection.lastError ? (
-        <Card className="mb-4 border-clay/40 bg-clay/5">
-          <p role="alert" className="text-sm text-clay">
-            {t("bank.connectionError", { error: tx(data.connection.lastError) })}
-          </p>
-          <p className="mt-1 text-xs text-muted">{t("bank.connectionErrorHint")}</p>
-        </Card>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat
-          label={t("bank.total")}
-          value={formatEuro(data.totals.balanceCents)}
-          hint={t("bank.totalHint", { active: data.totals.activeCount, count: data.totals.accountCount })}
-        />
-        <Stat label={t("bank.available")} value={formatEuro(data.totals.authorizedBalanceCents)} hint={t("bank.availableHint")} />
-        <Stat label={t("bank.inflow")} value={formatEuro(data.summary.inflowCents)} hint={range} />
-        <Stat
-          label={t("bank.outflow")}
-          value={formatEuro(data.summary.outflowCents)}
-          hint={t("bank.movementHint", { count: data.summary.completedCount, net: formatEuro(data.summary.netCents) })}
-        />
-      </div>
-
-      <section className="mt-6">
-        <h2 className="mb-3 text-2xl">{t("bank.accounts")}</h2>
-        {data.accounts.length === 0 ? (
-          <Empty>{t("bank.noAccounts")}</Empty>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {data.accounts.map((account) => (
-              <AccountCard key={account.id} account={account} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="mt-6">
-        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="text-2xl">{t("bank.transactions")}</h2>
-            <p className="mt-1 text-sm leading-relaxed text-muted">{t("bank.transactionsLede")}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {data.years.map((year) => (
-              <Link
-                key={year}
-                href={`/bank?year=${year}`}
-                aria-current={!data.all && data.year === year ? "page" : undefined}
-                className={yearLinkClass(!data.all && data.year === year)}
-              >
-                {year}
-              </Link>
-            ))}
-            <Link
-              href="/bank?all=1"
-              aria-current={data.all ? "page" : undefined}
-              className={yearLinkClass(data.all)}
-            >
-              {t("bank.allYears")}
-            </Link>
+      {!qonto && !fints ? (
+        <div className="grid gap-4">
+          <FintsConnectCard />
+          <QontoConnectCard />
+          <div className="mt-4">
+            <Disclaimer>{t("bank.readOnly")}</Disclaimer>
           </div>
         </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat
+              label={t("bank.total")}
+              value={formatEuro(data.totals.balanceCents)}
+              hint={t("bank.totalHint", { active: data.totals.activeCount, count: data.totals.accountCount })}
+            />
+            <Stat label={t("bank.available")} value={formatEuro(data.totals.authorizedBalanceCents)} hint={t("bank.availableHint")} />
+            <Stat label={t("bank.inflow")} value={formatEuro(data.summary.inflowCents)} hint={range} />
+            <Stat
+              label={t("bank.outflow")}
+              value={formatEuro(data.summary.outflowCents)}
+              hint={t("bank.movementHint", { count: data.summary.completedCount, net: formatEuro(data.summary.netCents) })}
+            />
+          </div>
 
-        <Card>
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)]">
-            <Field label={t("bank.filterAccount")}>
-              <SelectInput value={accountId} onChange={(event) => setAccountId(event.target.value)}>
-                <option value="all">{t("bank.filterAllAccounts")}</option>
+          <section className="mt-6">
+            <h2 className="mb-3 text-2xl">{t("bank.accounts")}</h2>
+            {data.accounts.length === 0 ? (
+              <Empty>{t("bank.noAccounts")}</Empty>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
                 {data.accounts.map((account) => (
-                  <option key={account.id} value={account.id}>
-                    {account.name}
-                  </option>
+                  <AccountCard key={account.id} account={account} />
                 ))}
-              </SelectInput>
-            </Field>
-            <Field label={t("bank.filterStatus")}>
-              <SelectInput value={status} onChange={(event) => setStatus(event.target.value)}>
-                <option value="all">{t("bank.filterAllStatuses")}</option>
-                {STATUSES.map((item) => (
-                  <option key={item} value={item}>
-                    {label(item)}
-                  </option>
-                ))}
-              </SelectInput>
-            </Field>
-            <Field label={t("bank.filterSearch")}>
-              <TextInput
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={t("bank.filterSearchPlaceholder")}
-              />
-            </Field>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted" aria-live="polite">
-              {t("bank.filterResult", { shown: rows.length, total: data.transactions.length })}
-            </p>
-            {filtered ? (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="min-h-11 text-sm font-medium text-pine underline-offset-4 hover:underline"
-              >
-                {t("bank.filterReset")}
-              </button>
-            ) : null}
-          </div>
-          {data.truncated ? <p className="mt-2 text-xs leading-relaxed text-amber">{t("bank.truncated")}</p> : null}
+              </div>
+            )}
+          </section>
 
-          {data.transactions.length === 0 ? (
-            <div className="mt-4">
-              <Empty>{t("bank.empty")}</Empty>
+          <section className="mt-6">
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="text-2xl">{t("bank.transactions")}</h2>
+                <p className="mt-1 text-sm leading-relaxed text-muted">{t("bank.transactionsLede")}</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {data.years.map((year) => (
+                  <Link
+                    key={year}
+                    href={`/bank?year=${year}`}
+                    aria-current={!data.all && data.year === year ? "page" : undefined}
+                    className={yearLinkClass(!data.all && data.year === year)}
+                  >
+                    {year}
+                  </Link>
+                ))}
+                <Link
+                  href="/bank?all=1"
+                  aria-current={data.all ? "page" : undefined}
+                  className={yearLinkClass(data.all)}
+                >
+                  {t("bank.allYears")}
+                </Link>
+              </div>
             </div>
-          ) : rows.length === 0 ? (
-            <div className="mt-4">
-              <Empty>{t("bank.filterEmpty")}</Empty>
-            </div>
-          ) : (
-            <div className="mt-4 grid gap-4">
-              {groups.map(([date, items]) => (
-                <section key={date}>
-                  <h3 className="mb-2 font-mono text-xs tracking-wide text-muted uppercase">{formatDate(date)}</h3>
-                  <ul className="grid gap-2">
-                    {items.map((row) => (
-                      <TransactionRow key={row.id} row={row} />
+
+            <Card>
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)]">
+                <Field label={t("bank.filterAccount")}>
+                  <SelectInput value={accountId} onChange={(event) => setAccountId(event.target.value)}>
+                    <option value="all">{t("bank.filterAllAccounts")}</option>
+                    {data.accounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.name}
+                      </option>
                     ))}
-                  </ul>
-                </section>
-              ))}
-            </div>
-          )}
-        </Card>
-      </section>
+                  </SelectInput>
+                </Field>
+                <Field label={t("bank.filterStatus")}>
+                  <SelectInput value={status} onChange={(event) => setStatus(event.target.value)}>
+                    <option value="all">{t("bank.filterAllStatuses")}</option>
+                    {STATUSES.map((item) => (
+                      <option key={item} value={item}>
+                        {label(item)}
+                      </option>
+                    ))}
+                  </SelectInput>
+                </Field>
+                <Field label={t("bank.filterSearch")}>
+                  <TextInput
+                    type="search"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder={t("bank.filterSearchPlaceholder")}
+                  />
+                </Field>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-muted" aria-live="polite">
+                  {t("bank.filterResult", { shown: rows.length, total: data.transactions.length })}
+                </p>
+                {filtered ? (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="min-h-11 text-sm font-medium text-pine underline-offset-4 hover:underline"
+                  >
+                    {t("bank.filterReset")}
+                  </button>
+                ) : null}
+              </div>
+              {data.truncated ? <p className="mt-2 text-xs leading-relaxed text-amber">{t("bank.truncated")}</p> : null}
 
-      <ConnectionCard connection={data.connection} />
-      <div className="mt-4">
-        <Disclaimer>{t("bank.readOnly")}</Disclaimer>
-      </div>
+              {data.transactions.length === 0 ? (
+                <div className="mt-4">
+                  <Empty>{t("bank.empty")}</Empty>
+                </div>
+              ) : rows.length === 0 ? (
+                <div className="mt-4">
+                  <Empty>{t("bank.filterEmpty")}</Empty>
+                </div>
+              ) : (
+                <div className="mt-4 grid gap-4">
+                  {groups.map(([date, items]) => (
+                    <section key={date}>
+                      <h3 className="mb-2 font-mono text-xs tracking-wide text-muted uppercase">{formatDate(date)}</h3>
+                      <ul className="grid gap-2">
+                        {items.map((row) => (
+                          <TransactionRow key={row.id} row={row} />
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                </div>
+              )}
+            </Card>
+          </section>
+
+          <section className="mt-6">
+            <h2 className="mb-3 text-2xl">{t("bank.connections")}</h2>
+            <div className="grid gap-4">
+              {fints ? <FintsConnectionCard connection={fints} /> : <FintsConnectCard />}
+              {qonto ? <QontoConnectionCard connection={qonto} /> : <QontoConnectCard />}
+            </div>
+          </section>
+
+          <div className="mt-4">
+            <Disclaimer>{t("bank.readOnly")}</Disclaimer>
+          </div>
+        </>
+      )}
     </>
   );
 }

@@ -684,12 +684,21 @@ export function listJournal(limit = 20) {
   return entries.map((entry) => ({ ...entry, lines: lines.filter((line) => line.entryId === entry.id) }));
 }
 
-export function loadBankConnection(companyId = loadCompany().id) {
+export function loadBankConnection(provider: "qonto" | "fints", companyId = loadCompany().id) {
   return getDb()
     .select()
     .from(bankConnections)
-    .where(and(eq(bankConnections.companyId, companyId), eq(bankConnections.provider, "qonto")))
+    .where(and(eq(bankConnections.companyId, companyId), eq(bankConnections.provider, provider)))
     .get();
+}
+
+export function listBankConnections(companyId = loadCompany().id) {
+  return getDb()
+    .select()
+    .from(bankConnections)
+    .where(eq(bankConnections.companyId, companyId))
+    .orderBy(asc(bankConnections.provider))
+    .all();
 }
 
 export function listBankAccounts(companyId = loadCompany().id) {

@@ -41,6 +41,7 @@ import { ACCOUNTS, CHART, type DraftLine } from "@/domain/accounts";
 import { TASK_TYPES } from "@/domain/analytics";
 import { formatDate, nextDueDate, todayIso, type Recurrence } from "@/domain/calendar";
 import { DEFAULT_LEGAL_FORM, isCorporation, isLegalForm } from "@/domain/company";
+import { lookupBankByCode } from "@/domain/bank-codes";
 import { DEFAULT_CUSTOMER_KIND, isCustomerKind, normalizeCustomerKind } from "@/domain/customers";
 import { KLEINUNTERNEHMER_NOTE, formatInvoiceNumber, reviewInvoice } from "@/domain/invoice";
 import { EMPTY_INVOICE_LETTER } from "@/domain/invoice-letter";
@@ -83,7 +84,7 @@ import { isStateCode } from "@/domain/states";
 import { durationMinutes, parseTimePersonRef, timeActivitiesProblem, timeWarnings } from "@/domain/time";
 import { isSupportedVat, lineNetCents, summarizeVat } from "@/domain/vat";
 import { removeUpload, saveUpload } from "./files";
-import { connectBank, syncBankConnection } from "./bank";
+import { connectBank, connectFintsBank, syncBankConnection, syncFintsConnection } from "./bank";
 import { type ActionState, basisPoints, checked, euros, hoursToMinutes, optionalEuros, requireDate, text, wholeNumber } from "./form";
 import { invoiceMoney } from "./invoice-math";
 import { invoicePayloadSchema, journalPayloadSchema, type InvoicePayload } from "./payloads";
@@ -544,6 +545,77 @@ export async function disconnectBank(_state: ActionState, _formData: FormData): 
       .where(and(eq(bankConnections.companyId, company.id), eq(bankConnections.provider, "qonto")))
       .run();
     return saved("The Qonto connection was removed.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function saveFintsBankConnection(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const company = requireCompany();
+    const bankId = text(formData, "bankId").replace(/\s/g, "");
+    if (!/^\d{8}$/.test(bankId)) throw new Error("The Bankleitzahl needs eight digits.");
+    const bankUrl = text(formData, "bankUrl");
+    if (!/^https:\/\//i.test(bankUrl)) throw new Error("The FinTS address needs an https:// URL.");
+    const userId = text(formData, "userId");
+    if (!userId) throw new Error("The FinTS user ID is missing.");
+    const productId = text(formData, "productId");
+    if (!productId) throw new Error("A FinTS product ID is required. Register one free of charge at fints.org.");
+    const productVersion = text(formData, "productVersion") || "1.0";
+    const customerId = text(formData, "customerId");
+
+    const existing = getDb()
+      .select()
+      .from(bankConnections)
+      .where(and(eq(bankConnections.companyId, company.id), eq(bankConnections.provider, "fints")))
+      .get();
+    const pin = text(formData, "pin") || existing?.secretKey || "";
+    if (!pin) throw new Error("The FinTS PIN is missing.");
+
+    const bank = lookupBankByCode(bankId);
+    const bankName = bank?.name || text(formData, "bankName") || "FinTS";
+
+    const result = await connectFintsBank({
+      companyId: company.id,
+      bankId,
+      bankUrl,
+      userId,
+      pin,
+      customerId,
+      productId,
+      productVersion,
+      bankName,
+    });
+    revalidatePath("/", "layout");
+    if (result.transactionError) {
+      return { error: result.transactionError, message: `${bankName} connected. Accounts were loaded.` };
+    }
+    return {
+      error: "",
+      message: `${bankName} connected. ${result.accounts} accounts and ${result.transactions} transactions were loaded.`,
+    };
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function syncFintsBank(_state: ActionState, _formData: FormData): Promise<ActionState> {
+  try {
+    const result = await syncFintsConnection(requireCompany().id);
+    return saved(`Synchronized. ${result.accounts} accounts and ${result.transactions} transactions.`);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function disconnectFintsBank(_state: ActionState, _formData: FormData): Promise<ActionState> {
+  try {
+    const company = requireCompany();
+    getDb()
+      .delete(bankConnections)
+      .where(and(eq(bankConnections.companyId, company.id), eq(bankConnections.provider, "fints")))
+      .run();
+    return saved("The FinTS connection was removed.");
   } catch (error) {
     return failed(error);
   }

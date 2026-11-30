@@ -493,7 +493,7 @@ export const tools: DeskTool[] = [
   }),
   tool({
     name: "read_bank",
-    description: "The connected Qonto business accounts with balances and the stored bank transactions of the active company. Read-only; nothing is posted to the journal.",
+    description: "The connected bank accounts (Qonto and FinTS/HBCI) with balances and the stored bank transactions of the active company. Read-only; nothing is posted to the journal.",
     input: {
       year: z.number().int().min(2000).max(2100).optional().describe("Calendar year. Defaults to the current year."),
       all: z.boolean().optional().describe("Include every stored year instead of one year."),

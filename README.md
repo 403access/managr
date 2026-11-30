@@ -23,7 +23,7 @@ Open [http://localhost:3000](http://localhost:3000). The first launch creates `d
 - **People** — employment, 2026 minijob / midijob / regular contribution estimates, vacation, salary history, a payroll journal, founder health cover, and an org chart.
 - **Time and projects** — time with §3/§4 ArbZG warnings, tasks, projects, deliverables, hourly rates at four levels, and a yearly analysis with a printable customer report. A read-only test run replays recorded days at `/time/playback`.
 - **Obligations and legal** — VAT, wage tax, trade tax, corporate tax, social insurance, disclosure, IHK, Berufsgenossenschaft, custom deadlines, a legal checklist, and shareholder resolutions.
-- **Bank and money flow** — a read-only Qonto sync per company; a year from invoicing to the tax office with the VAT chain and actual bank movements.
+- **Bank and money flow** — read-only Qonto and FinTS (Sparkasse/Volksbank) syncs per company; a year from invoicing to the tax office with the VAT chain and actual bank movements.
 - **Assistant and MCP** — a chat panel and an MCP endpoint over the same tools the screens use, with a confirmation gate for writes in the panel.
 - **Search** — `⌘K` / `Ctrl+K` across pages and the records behind them.
 - **Multiple companies** — separate customers, invoices, numbering, ledger, people, time, documents, deadlines, and legal records.

@@ -29,3 +29,10 @@ export function lookupGermanBank(iban: string): GermanBank | null {
   const code = germanBankCode(iban);
   return code ? banks().get(code) ?? null : null;
 }
+
+/** Resolve the BIC and bank name directly from a German Bankleitzahl. */
+export function lookupBankByCode(code: string): GermanBank | null {
+  const normalized = code.trim();
+  if (!/^\d{8}$/.test(normalized)) return null;
+  return banks().get(normalized) ?? null;
+}

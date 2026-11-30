@@ -43,6 +43,7 @@ import {
   billedTimeActivityIds,
   getFounderHealth,
   listBankAccounts,
+  listBankConnections,
   listBankTransactions,
   listBankYears,
   listCompliance,
@@ -70,7 +71,6 @@ import {
   listCompanies,
   listContacts,
   timeEntryDates,
-  loadBankConnection,
   loadCompany,
   loadInvoice,
   loadPerson,
@@ -1393,7 +1393,7 @@ function cashCategory(source: string): CashCategory {
 
 export function bankView(year: number, all = false) {
   const company = loadCompany();
-  const connection = loadBankConnection(company.id);
+  const connections = listBankConnections(company.id);
   const accounts = listBankAccounts(company.id);
   const transactions = listBankTransactions(
     company.id,
@@ -1408,22 +1408,39 @@ export function bankView(year: number, all = false) {
     year,
     all,
     years,
-    connection: connection
-      ? {
-          id: connection.id,
-          provider: connection.provider,
-          label: connection.label,
-          login: connection.login,
-          environment: connection.environment,
-          orgName: connection.orgName,
-          orgSlug: connection.orgSlug,
-          status: connection.status,
-          lastError: connection.lastError,
-          lastSyncedAt: connection.lastSyncedAt,
-          secretHint: maskSecret(connection.secretKey),
-          stagingTokenSet: Boolean(connection.stagingToken),
-        }
-      : null,
+    connections: connections.map((connection) => {
+      const base = {
+        id: connection.id,
+        label: connection.label,
+        login: connection.login,
+        orgName: connection.orgName,
+        status: connection.status,
+        lastError: connection.lastError,
+        lastSyncedAt: connection.lastSyncedAt,
+        secretHint: maskSecret(connection.secretKey),
+      };
+      if (connection.provider === "fints") {
+        return {
+          ...base,
+          provider: "fints" as const,
+          bankId: connection.bankId,
+          bankUrl: connection.bankUrl,
+          customerId: connection.customerId,
+          productId: connection.productId,
+          productVersion: connection.productVersion,
+          tanMethodId: connection.tanMethodId,
+          tanMediaName: connection.tanMediaName,
+          hasBankingInfo: Boolean(connection.bankingInfo),
+        };
+      }
+      return {
+        ...base,
+        provider: "qonto" as const,
+        environment: connection.environment,
+        orgSlug: connection.orgSlug,
+        stagingTokenSet: Boolean(connection.stagingToken),
+      };
+    }),
     accounts: accounts.map((account) => ({
       id: account.id,
       name: account.name,

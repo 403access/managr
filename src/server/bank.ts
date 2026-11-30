@@ -2,8 +2,18 @@ import "server-only";
 import { and, eq, notInArray } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { bankAccounts, bankConnections, bankTransactions } from "@/db/schema";
-import { mapQontoAccount, mapQontoTransaction, qontoSyncWindow, type QontoEnvironment, type QontoOrganization } from "@/domain/bank";
+import {
+  mapQontoAccount,
+  mapQontoTransaction,
+  qontoSyncWindow,
+  type BankAccountRecord,
+  type BankTransactionRecord,
+  type QontoEnvironment,
+  type QontoOrganization,
+} from "@/domain/bank";
+import { fintsSyncWindow } from "@/domain/fints";
 import { fetchQontoOrganization, fetchQontoTransactions, type QontoCredentials } from "./qonto";
+import { pullFints, type FintsCredentials } from "./fints";
 
 type Connection = typeof bankConnections.$inferSelect;
 
@@ -22,7 +32,16 @@ export type BankConnectResult = {
   transactionError: string;
 };
 
-function credentialsOf(connection: Connection): QontoCredentials {
+export type FintsConnectResult = {
+  connectionId: number;
+  bankName: string;
+  accounts: number;
+  transactions: number;
+  lastSyncedAt: string | null;
+  transactionError: string;
+};
+
+function qontoCredentialsOf(connection: Connection): QontoCredentials {
   return {
     login: connection.login,
     secretKey: connection.secretKey,
@@ -31,8 +50,27 @@ function credentialsOf(connection: Connection): QontoCredentials {
   };
 }
 
-function messageOf(error: unknown): string {
+function fintsCredentialsOf(connection: Connection): FintsCredentials {
+  return {
+    bankId: connection.bankId,
+    bankUrl: connection.bankUrl,
+    userId: connection.login,
+    pin: connection.secretKey,
+    customerId: connection.customerId,
+    productId: connection.productId,
+    productVersion: connection.productVersion,
+    tanMethodId: connection.tanMethodId,
+    tanMediaName: connection.tanMediaName,
+    bankingInfo: connection.bankingInfo,
+  };
+}
+
+function qontoMessageOf(error: unknown): string {
   return error instanceof Error ? error.message : "Qonto could not be synchronized.";
+}
+
+function fintsMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "The bank could not be synchronized.";
 }
 
 function markConnection(
@@ -44,18 +82,19 @@ function markConnection(
     orgId?: string;
     orgName?: string;
     orgSlug?: string;
+    bankingInfo?: string;
+    tanMethodId?: number | null;
+    tanMediaName?: string;
   },
 ) {
   getDb().update(bankConnections).set(values).where(eq(bankConnections.id, connectionId)).run();
 }
 
-function storeAccounts(connection: Connection, organization: QontoOrganization): Map<string, number> {
+function storeAccounts(connection: Connection, records: BankAccountRecord[]): Map<string, number> {
   const db = getDb();
   const ids = new Map<string, number>();
   const syncedAt = new Date().toISOString();
-  for (const raw of organization.bankAccounts) {
-    const account = mapQontoAccount(raw);
-    if (!account) continue;
+  for (const account of records) {
     const row = db
       .insert(bankAccounts)
       .values({ connectionId: connection.id, companyId: connection.companyId, ...account, syncedAt })
@@ -67,8 +106,8 @@ function storeAccounts(connection: Connection, organization: QontoOrganization):
       .get();
     if (row) ids.set(account.externalId, row.id);
   }
-  // Qonto returns closed accounts too. An account that vanishes is treated as closed,
-  // so its stale balance no longer counts in the total.
+  // An account that vanishes is treated as closed, so its stale balance no
+  // longer counts in the total.
   const returned = [...ids.keys()];
   if (returned.length > 0) {
     db.update(bankAccounts)
@@ -84,28 +123,12 @@ function storeAccounts(connection: Connection, organization: QontoOrganization):
   return ids;
 }
 
-async function storeTransactions(
-  credentials: QontoCredentials,
-  companyId: number,
-  accounts: Map<string, number>,
-  window: { from: string; to: string },
-): Promise<number> {
+function storeTransactions(companyId: number, rows: { accountId: number; values: BankTransactionRecord }[]): number {
   const db = getDb();
   const syncedAt = new Date().toISOString();
-  const rows: { accountId: number; values: ReturnType<typeof mapQontoTransaction> }[] = [];
-  for (const [externalId, accountId] of accounts) {
-    const transactions = await fetchQontoTransactions(credentials, externalId, window.from, window.to);
-    for (const raw of transactions) {
-      if (raw.bank_account_id && raw.bank_account_id !== externalId) continue;
-      const values = mapQontoTransaction(raw);
-      if (values) rows.push({ accountId, values });
-    }
-  }
-
   let stored = 0;
   db.transaction((tx) => {
     for (const row of rows) {
-      if (!row.values) continue;
       tx.insert(bankTransactions)
         .values({ accountId: row.accountId, companyId, ...row.values, syncedAt })
         .onConflictDoUpdate({
@@ -119,17 +142,29 @@ async function storeTransactions(
   return stored;
 }
 
-async function pull(connection: Connection, organization: QontoOrganization): Promise<BankSyncResult> {
+async function pullQonto(connection: Connection, organization: QontoOrganization): Promise<BankSyncResult> {
   const startedAt = new Date().toISOString();
   const window = qontoSyncWindow(connection.lastSyncedAt, new Date(startedAt));
-  const accountIds = storeAccounts(connection, organization);
-  let transactions = 0;
+
+  const records = organization.bankAccounts.map(mapQontoAccount).filter((row): row is BankAccountRecord => Boolean(row));
+  const accountIds = storeAccounts(connection, records);
+
+  let rows: { accountId: number; values: BankTransactionRecord }[] = [];
   try {
-    transactions = await storeTransactions(credentialsOf(connection), connection.companyId, accountIds, window);
+    for (const [externalId, accountId] of accountIds) {
+      const transactions = await fetchQontoTransactions(qontoCredentialsOf(connection), externalId, window.from, window.to);
+      for (const raw of transactions) {
+        if (raw.bank_account_id && raw.bank_account_id !== externalId) continue;
+        const values = mapQontoTransaction(raw);
+        if (values) rows.push({ accountId, values });
+      }
+    }
   } catch (error) {
-    markConnection(connection.id, { status: "error", lastError: messageOf(error) });
+    markConnection(connection.id, { status: "error", lastError: qontoMessageOf(error) });
     throw error;
   }
+
+  const transactions = storeTransactions(connection.companyId, rows);
   markConnection(connection.id, {
     status: "ok",
     lastError: "",
@@ -137,6 +172,38 @@ async function pull(connection: Connection, organization: QontoOrganization): Pr
     orgId: organization.id,
     orgName: organization.name,
     orgSlug: organization.slug,
+  });
+  return { accounts: accountIds.size, transactions, lastSyncedAt: startedAt };
+}
+
+async function pullFintsConnection(connection: Connection): Promise<BankSyncResult> {
+  const startedAt = new Date().toISOString();
+  const window = fintsSyncWindow(connection.lastSyncedAt, new Date(startedAt));
+
+  let result;
+  try {
+    result = await pullFints(fintsCredentialsOf(connection), window);
+  } catch (error) {
+    markConnection(connection.id, { status: "error", lastError: fintsMessageOf(error) });
+    throw error;
+  }
+
+  const accountIds = storeAccounts(connection, result.accounts);
+  const rows = result.transactions
+    .map((row) => {
+      const accountId = accountIds.get(row.accountExternalId);
+      return accountId === undefined ? null : { accountId, values: row.values };
+    })
+    .filter((row): row is { accountId: number; values: BankTransactionRecord } => Boolean(row));
+  const transactions = storeTransactions(connection.companyId, rows);
+
+  markConnection(connection.id, {
+    status: "ok",
+    lastError: "",
+    lastSyncedAt: startedAt,
+    bankingInfo: result.bankingInfo,
+    tanMethodId: result.tanMethodId,
+    tanMediaName: result.tanMediaName,
   });
   return { accounts: accountIds.size, transactions, lastSyncedAt: startedAt };
 }
@@ -196,7 +263,7 @@ export async function connectBank(input: {
   const connection = db.select().from(bankConnections).where(eq(bankConnections.id, connectionId)).get();
   if (!connection) throw new Error("The Qonto connection was not found.");
   try {
-    const result = await pull(connection, organization);
+    const result = await pullQonto(connection, organization);
     return {
       connectionId,
       orgName: organization.name,
@@ -206,14 +273,14 @@ export async function connectBank(input: {
       transactionError: "",
     };
   } catch (error) {
-    markConnection(connectionId, { status: "error", lastError: messageOf(error) });
+    markConnection(connectionId, { status: "error", lastError: qontoMessageOf(error) });
     return {
       connectionId,
       orgName: organization.name,
       accounts: organization.bankAccounts.filter((account) => Boolean(account.id)).length,
       transactions: 0,
       lastSyncedAt: null,
-      transactionError: messageOf(error),
+      transactionError: qontoMessageOf(error),
     };
   }
 }
@@ -226,10 +293,95 @@ export async function syncBankConnection(companyId: number): Promise<BankSyncRes
     .get();
   if (!connection) throw new Error("The Qonto connection was not found.");
   try {
-    const organization = await fetchQontoOrganization(credentialsOf(connection));
-    return await pull(connection, organization);
+    const organization = await fetchQontoOrganization(qontoCredentialsOf(connection));
+    return await pullQonto(connection, organization);
   } catch (error) {
-    markConnection(connection.id, { status: "error", lastError: messageOf(error) });
+    markConnection(connection.id, { status: "error", lastError: qontoMessageOf(error) });
     throw error;
   }
+}
+
+export async function connectFintsBank(input: {
+  companyId: number;
+  bankId: string;
+  bankUrl: string;
+  userId: string;
+  pin: string;
+  customerId: string;
+  productId: string;
+  productVersion: string;
+  bankName: string;
+}): Promise<FintsConnectResult> {
+  const db = getDb();
+  const existing = db
+    .select()
+    .from(bankConnections)
+    .where(and(eq(bankConnections.companyId, input.companyId), eq(bankConnections.provider, "fints")))
+    .get();
+
+  const values = {
+    companyId: input.companyId,
+    provider: "fints",
+    label: input.bankName || "FinTS",
+    login: input.userId,
+    secretKey: input.pin,
+    bankId: input.bankId,
+    bankUrl: input.bankUrl,
+    customerId: input.customerId,
+    productId: input.productId,
+    productVersion: input.productVersion,
+    orgName: input.bankName || "FinTS",
+    status: "ok",
+    lastError: "",
+    lastSyncedAt: null,
+  };
+
+  let connectionId: number;
+  if (existing) {
+    db.update(bankConnections).set(values).where(eq(bankConnections.id, existing.id)).run();
+    connectionId = existing.id;
+    // New credentials can point at another bank or user. Drop the old cache.
+    db.delete(bankAccounts).where(eq(bankAccounts.connectionId, connectionId)).run();
+  } else {
+    connectionId = Number(
+      db
+        .insert(bankConnections)
+        .values({ ...values, createdAt: new Date().toISOString() })
+        .run().lastInsertRowid,
+    );
+  }
+
+  const connection = db.select().from(bankConnections).where(eq(bankConnections.id, connectionId)).get();
+  if (!connection) throw new Error("The FinTS connection was not found.");
+  try {
+    const result = await pullFintsConnection(connection);
+    return {
+      connectionId,
+      bankName: input.bankName || "FinTS",
+      accounts: result.accounts,
+      transactions: result.transactions,
+      lastSyncedAt: result.lastSyncedAt,
+      transactionError: "",
+    };
+  } catch (error) {
+    markConnection(connectionId, { status: "error", lastError: fintsMessageOf(error) });
+    return {
+      connectionId,
+      bankName: input.bankName || "FinTS",
+      accounts: 0,
+      transactions: 0,
+      lastSyncedAt: null,
+      transactionError: fintsMessageOf(error),
+    };
+  }
+}
+
+export async function syncFintsConnection(companyId: number): Promise<BankSyncResult> {
+  const connection = getDb()
+    .select()
+    .from(bankConnections)
+    .where(and(eq(bankConnections.companyId, companyId), eq(bankConnections.provider, "fints")))
+    .get();
+  if (!connection) throw new Error("The FinTS connection was not found.");
+  return pullFintsConnection(connection);
 }

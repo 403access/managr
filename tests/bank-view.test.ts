@@ -143,7 +143,8 @@ describe("Qonto sync and view", () => {
       netCents: 119_000,
     });
     expect(view.totals).toMatchObject({ balanceCents: 105_000, accountCount: 2, activeCount: 2 });
-    expect(view.connection?.secretHint).toBe("••••6789");
+    expect(view.connections).toHaveLength(1);
+    expect(view.connections[0]?.secretHint).toBe("••••6789");
     expect(JSON.stringify(view)).not.toContain("0123456789");
 
     const all = bankView(2026, true);
