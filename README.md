@@ -22,6 +22,7 @@ Open [http://localhost:3000](http://localhost:3000). The first launch creates `d
 - **Tax** — VAT advance and annual, corporate-tax, and trade-tax returns: prepare, check, freeze the figures, record a manual filing, and export Mein ELSTER, CSV, or JSON. No ELSTER transmission.
 - **People** — employment, 2026 minijob / midijob / regular contribution estimates, vacation, salary history, a payroll journal, founder health cover, and an org chart.
 - **Time and projects** — time with §3/§4 ArbZG warnings, tasks, projects, deliverables, hourly rates at four levels, and a yearly analysis with a printable customer report. A read-only test run replays recorded days at `/time/playback`.
+- **Handovers and credentials** — bundle a project with tasks, invoices, documents, notes, and credentials into a passphrase-encrypted package. The same file imports into another managr desk or opens offline as a self-decrypting HTML dossier; project secrets sit in a local vault encrypted at rest, and an append-only history records every delivery step.
 - **Obligations and legal** — VAT, wage tax, trade tax, corporate tax, social insurance, disclosure, IHK, Berufsgenossenschaft, custom deadlines, a legal checklist, and shareholder resolutions.
 - **Bank and money flow** — read-only Qonto and FinTS (Sparkasse/Volksbank) syncs per company; a year from invoicing to the tax office with the VAT chain and actual bank movements.
 - **Assistant and MCP** — a chat panel and an MCP endpoint over the same tools the screens use, with a confirmation gate for writes in the panel.
@@ -94,7 +95,7 @@ bun run build
 
 ## Notes
 
-- One user, one computer, no sign-in. The database is a SQLite file; the browser never opens it.
+- One user, one computer, no sign-in. The database is a SQLite file; the browser never opens it. Handover packages are encrypted with a one-time passphrase that is never stored. The project vault is encrypted at rest with `data/.vault-key`; that key sits beside the database, so it protects a copied database, not a compromised machine. Back up `data/.vault-key` with the database: without it, the stored credentials cannot be read again.
 - The desk opens in German. Switch to English with DE/EN in the sidebar, or under Mehr on a phone. Dates and amounts stay in German format; a printed invoice stays German.
 - Deletes are soft and restorable from `/trash`.
 - The MCP endpoint is `http://127.0.0.1:3000/api/mcp` while the desk runs; the iPhone client uses `/api/tools`. Neither has a sign-in. Keep the desk on a trusted network.

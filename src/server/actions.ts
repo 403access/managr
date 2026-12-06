@@ -17,6 +17,9 @@ import {
   documents,
   employees,
   founderHealth,
+  handoverEvents,
+  handoverItems,
+  handovers,
   invoiceLines,
   invoiceTemplates,
   invoices,
@@ -36,8 +39,17 @@ import {
   tasks,
   timeEntries,
   timeEntryActivities,
+  vaultEntries,
 } from "@/db/schema";
 import { ACCOUNTS, CHART, type DraftLine } from "@/domain/accounts";
+import {
+  HANDOVER_STATUSES,
+  handoverTransitionProblem,
+  isHandoverEditable,
+  isHandoverStatus,
+  type HandoverStatus,
+} from "@/domain/handover";
+import { credentialHint, credentialProblem, credentialUrlProblem } from "@/domain/vault";
 import { TASK_TYPES } from "@/domain/analytics";
 import { formatDate, nextDueDate, todayIso, type Recurrence } from "@/domain/calendar";
 import { DEFAULT_LEGAL_FORM, isCorporation, isLegalForm } from "@/domain/company";
@@ -90,7 +102,9 @@ import { invoiceMoney } from "./invoice-math";
 import { invoicePayloadSchema, journalPayloadSchema, type InvoicePayload } from "./payloads";
 import { socialInput } from "./people";
 import { entryLines, payrollSourceId, postJournal } from "./posting";
-import { accountBalances, listSalaryPeriods, listShareholderLoans, loadCompany, signedAccount } from "./queries";
+import { accountBalances, listSalaryPeriods, listShareholderLoans, loadCompany, loadHandover, loadVaultEntry, signedAccount } from "./queries";
+import { decryptLocal, encryptLocal } from "./crypto";
+import { importHandoverPackage, sealHandover as sealHandoverPackage } from "./handover";
 import {
   calculateTaxFiling as calculateFiling,
   checkTaxFiling as checkFiling,
@@ -2316,4 +2330,426 @@ export async function restoreLastDeletion(): Promise<RestoreResult> {
 export async function dismissLastDeletion(): Promise<void> {
   await clearLastDeletion();
   revalidatePath("/", "layout");
+}
+
+// ------------------------------------------------------------------ vault
+
+function selectedIds(formData: FormData, name: string): number[] {
+  return formData
+    .getAll(name)
+    .map((value) => Number(value))
+    .filter((value) => Number.isInteger(value) && value >= 1);
+}
+
+export async function saveVaultEntry(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const company = requireCompany();
+    const db = getDb();
+    const id = optionalId(formData);
+    const existing = id ? loadVaultEntry(id) : null;
+    if (id && !existing) throw new Error("Credential not found.");
+    const label = text(formData, "label");
+    const typedSecret = String(formData.get("secret") ?? "");
+    const secret = typedSecret || (existing ? decryptLocal(existing.secretCiphertext) : "");
+    const problem = credentialProblem(label, secret);
+    if (problem) throw new Error(problem);
+    const url = text(formData, "url");
+    const urlProblem = credentialUrlProblem(url);
+    if (urlProblem) throw new Error(urlProblem);
+    const projectId = formData.has("projectId") ? optionalId(formData, "projectId") : existing?.projectId ?? null;
+    if (projectId !== null && !db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get()) {
+      throw new Error("Project not found.");
+    }
+    const now = new Date().toISOString();
+    const values = {
+      projectId,
+      label,
+      username: text(formData, "username"),
+      secretCiphertext: typedSecret ? encryptLocal(typedSecret) : existing!.secretCiphertext,
+      secretHint: typedSecret ? credentialHint(typedSecret) : existing!.secretHint,
+      url,
+      notes: text(formData, "notes"),
+      updatedAt: now,
+    };
+    if (existing) {
+      db.update(vaultEntries).set(values).where(eq(vaultEntries.id, existing.id)).run();
+      return saved("Credential saved.");
+    }
+    db.insert(vaultEntries).values({ companyId: company.id, createdAt: now, ...values }).run();
+    return saved("Credential stored.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function deleteVaultEntry(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    // A secret is hard-deleted, like a bank connection: keeping a ciphertext in
+    // the trash only widens the window in which it has to stay protected.
+    getDb()
+      .delete(vaultEntries)
+      .where(and(eq(vaultEntries.id, id), eq(vaultEntries.companyId, requireCompany().id)))
+      .run();
+    return saved("Credential removed.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+/** The only path that returns a plaintext secret. It is never part of a list view. */
+export async function revealVaultSecret(id: number): Promise<string> {
+  const entry = loadVaultEntry(id);
+  if (!entry) throw new Error("Credential not found.");
+  return decryptLocal(entry.secretCiphertext);
+}
+
+// --------------------------------------------------------------- handovers
+
+function handoverRow(id: number) {
+  const handover = loadHandover(id);
+  if (!handover) throw new Error("Handover not found.");
+  return handover;
+}
+
+function requireDraftHandover(id: number) {
+  const handover = handoverRow(id);
+  if (!isHandoverEditable(handover.status as HandoverStatus)) throw new Error("A sealed handover can no longer be edited.");
+  return handover;
+}
+
+function recordHandoverEvent(
+  handoverId: number,
+  type: string,
+  fromStatus: string,
+  toStatus: string,
+  detail: Record<string, unknown> = {},
+): void {
+  getDb()
+    .insert(handoverEvents)
+    .values({
+      handoverId,
+      at: new Date().toISOString(),
+      type,
+      actor: "desk",
+      fromStatus,
+      toStatus,
+      detailJson: JSON.stringify(detail),
+    })
+    .run();
+}
+
+export async function saveHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const company = requireCompany();
+    const db = getDb();
+    const id = optionalId(formData);
+    const title = text(formData, "title");
+    if (!title) throw new Error("The handover needs a title.");
+    const projectId = optionalId(formData, "projectId");
+    const project = projectId === null
+      ? null
+      : db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get();
+    if (projectId !== null && !project) throw new Error("Project not found.");
+    const expiresRaw = text(formData, "expiresOn");
+    const expiresOn = expiresRaw ? requireDate(expiresRaw, "The handover expiry") : null;
+    const now = new Date().toISOString();
+    const values = {
+      projectId,
+      title,
+      recipient: text(formData, "recipient"),
+      recipientEmail: text(formData, "recipientEmail"),
+      note: text(formData, "note"),
+      expiresOn,
+      updatedAt: now,
+    };
+    if (id) {
+      const existing = requireDraftHandover(id);
+      if (existing.companyId !== company.id) throw new Error("Handover not found.");
+      db.update(handovers).set(values).where(eq(handovers.id, id)).run();
+      recordHandoverEvent(id, "updated", existing.status, existing.status);
+      return saved("Handover saved.");
+    }
+    const handoverId = Number(
+      db.insert(handovers).values({ companyId: company.id, status: "draft", createdAt: now, ...values }).run().lastInsertRowid,
+    );
+    if (project) {
+      db.insert(handoverItems).values({
+        handoverId,
+        kind: "project",
+        refId: project.id,
+        label: project.name,
+        detail: "Project",
+        included: true,
+        sortOrder: 0,
+        createdAt: now,
+      }).run();
+      const projectTasks = db
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.companyId, company.id), eq(tasks.projectId, project.id), isNull(tasks.deletedAt)))
+        .all();
+      projectTasks.forEach((task, index) => {
+        db.insert(handoverItems).values({
+          handoverId,
+          kind: "task",
+          refId: task.id,
+          label: task.title,
+          detail: task.deliverable ? "deliverable" : task.status,
+          included: true,
+          sortOrder: index + 1,
+          createdAt: now,
+        }).run();
+      });
+    }
+    recordHandoverEvent(handoverId, "created", "", "draft", { projectId });
+    return saved("Handover created. Choose its scope next.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function deleteHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const handover = requireDraftHandover(id);
+    // A draft has no package yet; removing it removes its items and history.
+    // A sealed handover is evidence and cannot be deleted, only revoked.
+    getDb().delete(handovers).where(eq(handovers.id, handover.id)).run();
+    return saved("Handover removed.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function saveHandoverScope(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const company = requireCompany();
+    const db = getDb();
+    const id = requiredId(formData);
+    const handover = requireDraftHandover(id);
+    if (handover.companyId !== company.id) throw new Error("Handover not found.");
+    const projectId = handover.projectId;
+    const selectedTasks = selectedIds(formData, "task");
+    const selectedInvoices = selectedIds(formData, "invoice");
+    const selectedDocuments = selectedIds(formData, "document");
+    const selectedCredentials = selectedIds(formData, "credential");
+
+    const taskRows = selectedTasks.map((taskId) =>
+      db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.companyId, company.id), isNull(tasks.deletedAt))).get(),
+    );
+    for (const row of taskRows) {
+      if (!row) throw new Error("A selected task was not found.");
+      if (projectId !== null && row.projectId !== projectId) throw new Error("A selected task belongs to another project.");
+    }
+    const invoiceRows = selectedInvoices.map((invoiceId) =>
+      db
+        .select({ invoice: invoices, customerName: customers.name })
+        .from(invoices)
+        .innerJoin(customers, eq(customers.id, invoices.customerId))
+        .where(and(eq(invoices.id, invoiceId), eq(invoices.companyId, company.id), isNull(invoices.deletedAt)))
+        .get(),
+    );
+    for (const row of invoiceRows) if (!row) throw new Error("A selected invoice was not found.");
+    const documentRows = selectedDocuments.map((documentId) =>
+      db.select().from(documents).where(and(eq(documents.id, documentId), eq(documents.companyId, company.id), isNull(documents.deletedAt))).get(),
+    );
+    for (const row of documentRows) if (!row) throw new Error("A selected document was not found.");
+    const credentialRows = selectedCredentials.map((credentialId) =>
+      db.select().from(vaultEntries).where(and(eq(vaultEntries.id, credentialId), eq(vaultEntries.companyId, company.id), isNull(vaultEntries.deletedAt))).get(),
+    );
+    for (const row of credentialRows) {
+      if (!row) throw new Error("A selected credential was not found.");
+      if (projectId !== null && row.projectId !== projectId) throw new Error("A selected credential belongs to another project.");
+    }
+
+    const project = projectId === null
+      ? null
+      : db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get();
+    const now = new Date().toISOString();
+    const includeProject = checked(formData, "includeProject") && project;
+    db.transaction((tx) => {
+      tx.delete(handoverItems)
+        .where(and(eq(handoverItems.handoverId, id), inArray(handoverItems.kind, ["project", "task", "invoice", "document", "credential"])))
+        .run();
+      let order = 0;
+      if (includeProject && project) {
+        tx.insert(handoverItems).values({
+          handoverId: id,
+          kind: "project",
+          refId: project.id,
+          label: project.name,
+          detail: "Project",
+          included: true,
+          sortOrder: order++,
+          createdAt: now,
+        }).run();
+      }
+      taskRows.forEach((row) => {
+        if (!row) return;
+        tx.insert(handoverItems).values({
+          handoverId: id,
+          kind: "task",
+          refId: row.id,
+          label: row.title,
+          detail: row.deliverable ? "deliverable" : row.status,
+          included: true,
+          sortOrder: order++,
+          createdAt: now,
+        }).run();
+      });
+      invoiceRows.forEach((row) => {
+        if (!row) return;
+        tx.insert(handoverItems).values({
+          handoverId: id,
+          kind: "invoice",
+          refId: row.invoice.id,
+          label: row.invoice.number ?? `#${row.invoice.id}`,
+          detail: row.customerName,
+          included: true,
+          sortOrder: order++,
+          createdAt: now,
+        }).run();
+      });
+      documentRows.forEach((row) => {
+        if (!row) return;
+        tx.insert(handoverItems).values({
+          handoverId: id,
+          kind: "document",
+          refId: row.id,
+          label: row.title,
+          detail: `${Math.ceil(row.sizeBytes / 1024)} KB`,
+          included: true,
+          sortOrder: order++,
+          createdAt: now,
+        }).run();
+      });
+      credentialRows.forEach((row) => {
+        if (!row) return;
+        tx.insert(handoverItems).values({
+          handoverId: id,
+          kind: "credential",
+          refId: row.id,
+          label: row.label,
+          detail: row.username,
+          included: true,
+          sortOrder: order++,
+          createdAt: now,
+        }).run();
+      });
+      tx.update(handovers).set({ updatedAt: now }).where(eq(handovers.id, id)).run();
+    });
+    recordHandoverEvent(id, "scope", handover.status, handover.status, {
+      tasks: taskRows.length,
+      invoices: invoiceRows.length,
+      documents: documentRows.length,
+      credentials: credentialRows.length,
+    });
+    return saved("Handover scope saved.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function addHandoverNote(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const handover = requireDraftHandover(id);
+    const title = text(formData, "title");
+    const body = text(formData, "body");
+    if (!title) throw new Error("The note needs a title.");
+    if (!body) throw new Error("The note is empty.");
+    const now = new Date().toISOString();
+    const maxOrder = getDb()
+      .select({ sortOrder: handoverItems.sortOrder })
+      .from(handoverItems)
+      .where(eq(handoverItems.handoverId, id))
+      .all()
+      .reduce((max, row) => Math.max(max, row.sortOrder), 0);
+    getDb().insert(handoverItems).values({
+      handoverId: id,
+      kind: "note",
+      refId: null,
+      label: title,
+      body: body.slice(0, 100_000),
+      included: true,
+      sortOrder: maxOrder + 1,
+      createdAt: now,
+    }).run();
+    recordHandoverEvent(id, "note", handover.status, handover.status, { title });
+    return saved("Note added.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function removeHandoverItem(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const handoverId = requiredId(formData, "handoverId");
+    const itemId = requiredId(formData);
+    const handover = requireDraftHandover(handoverId);
+    getDb()
+      .delete(handoverItems)
+      .where(and(eq(handoverItems.id, itemId), eq(handoverItems.handoverId, handoverId)))
+      .run();
+    recordHandoverEvent(handoverId, "item-removed", handover.status, handover.status, { itemId });
+    return saved("Item removed.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function sealHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const passphrase = String(formData.get("passphrase") ?? "");
+    const confirm = String(formData.get("passphraseConfirm") ?? "");
+    if (passphrase !== confirm) throw new Error("The passphrases do not match.");
+    const result = sealHandoverPackage(id, passphrase);
+    return saved(`Handover sealed (${Math.ceil(result.sizeBytes / 1024)} KB). Keep the passphrase safe; it cannot be recovered.`);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function moveHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const handover = handoverRow(id);
+    if (!isHandoverStatus(handover.status)) throw new Error("The handover status is invalid.");
+    const target = oneOf(text(formData, "status"), HANDOVER_STATUSES, "Status");
+    if (target === "draft" || target === "sealed") throw new Error("Seal the handover with its passphrase first.");
+    if ((target === "delivered" || target === "accepted") && !handover.packageFileName) {
+      throw new Error("Seal the handover before it can be delivered.");
+    }
+    const problem = handoverTransitionProblem(handover.status, target);
+    if (problem) throw new Error(problem);
+    const now = new Date().toISOString();
+    const values: { status: HandoverStatus; updatedAt: string; deliveredAt?: string; acceptedAt?: string; revokedAt?: string } = {
+      status: target,
+      updatedAt: now,
+    };
+    if (target === "delivered") values.deliveredAt = now;
+    if (target === "accepted") values.acceptedAt = now;
+    if (target === "revoked") values.revokedAt = now;
+    getDb().update(handovers).set(values).where(eq(handovers.id, id)).run();
+    recordHandoverEvent(id, target, handover.status, target);
+    return saved(`Handover marked ${target}.`);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function importHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const file = formData.get("package");
+    if (!(file instanceof File) || file.size <= 0) throw new Error("Choose a handover package.");
+    if (file.size > 128 * 1024 * 1024) throw new Error("Handover packages must be 128 MB or smaller.");
+    const passphrase = String(formData.get("passphrase") ?? "");
+    const result = importHandoverPackage(await file.text(), passphrase);
+    if (checked(formData, "openAfterImport")) go("/handovers");
+    return saved(`Handover "${result.title}" imported as a new project.`);
+  } catch (error) {
+    return failed(error);
+  }
 }

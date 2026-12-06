@@ -21,6 +21,9 @@ export const VIEW_NAMES = [
   "tax",
   "tax-filing",
   "documents",
+  "vault",
+  "handovers",
+  "handover",
   "legal",
   "projects",
   "analytics",
@@ -75,7 +78,7 @@ export function parseViewQuery(params: URLSearchParams, today: string): ViewQuer
 }
 
 export function viewIsReady(name: ViewName, query: Pick<ViewQuery, "id">): boolean {
-  if (name === "invoice" || name === "invoice-edit" || name === "person" || name === "customer" || name === "tax-filing") {
+  if (name === "invoice" || name === "invoice-edit" || name === "person" || name === "customer" || name === "tax-filing" || name === "handover") {
     return query.id !== null;
   }
   return true;

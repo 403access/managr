@@ -15,6 +15,7 @@ import { nextSalaryChange } from "@/domain/salary";
 import { conversionGap, reserveDutyActive } from "@/domain/reserve";
 import { balanceSheetTotals, summarizeProfit } from "@/domain/reporting";
 import { addWork, emptyWorkTotals, isProductiveTaskType, monthlyWork, projectCounts, sharePercent, taskTypeMinutes, workTotals, type WorkTotals } from "@/domain/analytics";
+import { handoverCounts, handoverTotalItems, isHandoverEditable, isHandoverStatus, nextHandoverStatuses, type HandoverInvoiceSnapshot } from "@/domain/handover";
 import { flowShareBps, moneyFlow } from "@/domain/money-flow";
 import { bankPeriodSummary, bankTotals, maskSecret } from "@/domain/bank";
 import { analyzeMilestones, analyzeMilestonesByCompany, milestoneIsOverdue, milestoneProgress, milestoneYears, sortMilestones } from "@/domain/milestones";
@@ -52,6 +53,9 @@ import {
   listDeadlines,
   listDirectorContracts,
   listDocuments,
+  listHandoverEvents,
+  listHandoverItems,
+  listHandovers,
   listInvoices,
   listInvoiceTemplates,
   listJournal,
@@ -70,8 +74,10 @@ import {
   listTimeInRange,
   listCompanies,
   listContacts,
+  listVaultEntries,
   timeEntryDates,
   loadCompany,
+  loadHandover,
   loadInvoice,
   loadPerson,
   loadShareholders,
@@ -1357,6 +1363,119 @@ export function documentsView() {
   return { documents: listDocuments() };
 }
 
+export function vaultView() {
+  return {
+    entries: listVaultEntries(),
+    projects: listProjects().map((project) => ({ id: project.id, name: project.name, customerName: project.customerName })),
+    today: todayIso(),
+  };
+}
+
+export function handoversView() {
+  const projects = listProjects();
+  return {
+    today: todayIso(),
+    projects: projects.map((project) => ({ id: project.id, name: project.name, customerName: project.customerName })),
+    handovers: listHandovers().map((handover) => {
+      const items = listHandoverItems(handover.id);
+      const counts = handoverCounts(items.map((item) => ({ kind: item.kind, deliverable: item.detail === "deliverable" })));
+      return {
+        ...handover,
+        counts,
+        totalItems: handoverTotalItems(counts),
+        packageReady: Boolean(handover.packageFileName),
+      };
+    }),
+  };
+}
+
+function parseInvoiceSnapshot(payloadJson: string): HandoverInvoiceSnapshot | null {
+  try {
+    const value = JSON.parse(payloadJson) as HandoverInvoiceSnapshot;
+    return typeof value?.number === "string" && Array.isArray(value?.lines) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseManifest(manifestJson: string): unknown {
+  try {
+    return JSON.parse(manifestJson);
+  } catch {
+    return null;
+  }
+}
+
+export function handoverView(id: number) {
+  const handover = loadHandover(id);
+  if (!handover) return null;
+  const items = listHandoverItems(id);
+  const counts = handoverCounts(items.map((item) => ({ kind: item.kind, deliverable: item.detail === "deliverable" })));
+  const project = handover.projectId === null ? null : listProjects().find((row) => row.id === handover.projectId) ?? null;
+  const allInvoices = listInvoices();
+  const invoices = project?.customerId == null ? allInvoices : allInvoices.filter((invoice) => invoice.customerId === project.customerId);
+  const credentials = listVaultEntries(project?.id ?? null);
+  const selected = {
+    tasks: new Set(items.filter((item) => item.kind === "task" && item.refId !== null).map((item) => item.refId)),
+    invoices: new Set(items.filter((item) => item.kind === "invoice" && item.refId !== null).map((item) => item.refId)),
+    documents: new Set(items.filter((item) => item.kind === "document" && item.refId !== null).map((item) => item.refId)),
+    credentials: new Set(items.filter((item) => item.kind === "credential" && item.refId !== null).map((item) => item.refId)),
+  };
+  const status = isHandoverStatus(handover.status) ? handover.status : "draft";
+  return {
+    today: todayIso(),
+    handover: {
+      ...handover,
+      status,
+      manifest: parseManifest(handover.manifestJson),
+      packageReady: Boolean(handover.packageFileName),
+    },
+    project,
+    counts,
+    totalItems: handoverTotalItems(counts),
+    canEdit: isHandoverEditable(status),
+    nextStatuses: nextHandoverStatuses(status),
+    items: items.map((item) => ({
+      ...item,
+      invoice: item.kind === "invoice" && item.refId === null ? parseInvoiceSnapshot(item.payloadJson) : null,
+    })),
+    tasks: listTasks()
+      .filter((task) => (project ? task.projectId === project.id : false))
+      .map((task) => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        deliverable: task.deliverable,
+        dueDate: task.dueDate,
+        selected: selected.tasks.has(task.id),
+      })),
+    invoices: invoices.map((invoice) => ({
+      id: invoice.id,
+      number: invoice.number ?? `#${invoice.id}`,
+      customerName: invoice.customerName,
+      issueDate: invoice.issueDate,
+      grossCents: invoice.grossCents,
+      status: invoice.displayStatus,
+      selected: selected.invoices.has(invoice.id),
+    })),
+    documents: listDocuments().map((document) => ({
+      id: document.id,
+      title: document.title,
+      category: document.category,
+      sizeBytes: document.sizeBytes,
+      selected: selected.documents.has(document.id),
+    })),
+    credentials: credentials.map((credential) => ({
+      id: credential.id,
+      label: credential.label,
+      username: credential.username,
+      secretHint: credential.secretHint,
+      selected: selected.credentials.has(credential.id),
+    })),
+    events: listHandoverEvents(id),
+  };
+}
+
 export function legalView() {
   return {
     items: listCompliance(),
@@ -1871,6 +1990,12 @@ export function loadView(name: ViewName, params: URLSearchParams) {
       return taxFilingView(query.id!);
     case "documents":
       return documentsView();
+    case "vault":
+      return vaultView();
+    case "handovers":
+      return handoversView();
+    case "handover":
+      return handoverView(query.id!);
     case "legal":
       return legalView();
     case "projects":
