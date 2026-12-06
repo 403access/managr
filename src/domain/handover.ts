@@ -77,6 +77,8 @@ export type HandoverDocumentSnapshot = {
   notes: string;
   sha256: string;
   dataBase64: string;
+  /** A generated invoice PDF, added automatically for every included invoice. */
+  generated?: boolean;
 };
 
 export type HandoverCredentialSnapshot = {

@@ -2501,6 +2501,27 @@ export async function saveHandover(_state: ActionState, formData: FormData): Pro
           createdAt: now,
         }).run();
       });
+      // Generated invoices are documents. Include the customer's invoices by
+      // default; a partial handover can still uncheck one.
+      if (project.customerId !== null) {
+        const projectInvoices = db
+          .select()
+          .from(invoices)
+          .where(and(eq(invoices.companyId, company.id), eq(invoices.customerId, project.customerId), isNull(invoices.deletedAt)))
+          .all();
+        projectInvoices.forEach((invoice, index) => {
+          db.insert(handoverItems).values({
+            handoverId,
+            kind: "invoice",
+            refId: invoice.id,
+            label: invoice.number ?? `#${invoice.id}`,
+            detail: invoice.status,
+            included: true,
+            sortOrder: projectTasks.length + 1 + index,
+            createdAt: now,
+          }).run();
+        });
+      }
     }
     recordHandoverEvent(handoverId, "created", "", "draft", { projectId });
     return saved("Handover created. Choose its scope next.");
@@ -2705,7 +2726,7 @@ export async function sealHandover(_state: ActionState, formData: FormData): Pro
     const passphrase = String(formData.get("passphrase") ?? "");
     const confirm = String(formData.get("passphraseConfirm") ?? "");
     if (passphrase !== confirm) throw new Error("The passphrases do not match.");
-    const result = sealHandoverPackage(id, passphrase);
+    const result = await sealHandoverPackage(id, passphrase);
     return saved(`Handover sealed (${Math.ceil(result.sizeBytes / 1024)} KB). Keep the passphrase safe; it cannot be recovered.`);
   } catch (error) {
     return failed(error);

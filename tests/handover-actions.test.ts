@@ -51,6 +51,8 @@ let sequence = 0;
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "managr-handover-"));
   fs.cpSync(path.join(repo, "src/db/migrations"), path.join(dir, "src/db/migrations"), { recursive: true });
+  // The invoice PDF template resolves its fonts from the working directory.
+  fs.symlinkSync(path.join(repo, "node_modules"), path.join(dir, "node_modules"), "dir");
   process.chdir(dir);
   getDb();
 });
@@ -260,6 +262,8 @@ describe("handover end to end", () => {
     expect(sealed.packageSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(sealed.packageSizeBytes).toBeGreaterThan(0);
     expect(sealed.expiresOn).toBe("2026-12-31");
+    // The selected document and the generated invoice PDF.
+    expect(handoverView(handoverId)?.counts.documents).toBe(2);
 
     const text = packageText(handoverId);
     expect(text).not.toContain("staging-password-123");
@@ -291,7 +295,16 @@ describe("handover end to end", () => {
     const importedItems = getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, accepted.id)).all();
     const invoiceItem = importedItems.find((item) => item.kind === "invoice");
     expect(invoiceItem?.payloadJson).toContain("RE-2026-0007");
-    expect(importedItems.find((item) => item.kind === "document")?.checksum).toBe(sha256Hex("streng-geheimer-entwurf"));
+    expect(importedItems.find((item) => item.kind === "document" && item.label === "Konzept")?.checksum).toBe(sha256Hex("streng-geheimer-entwurf"));
+    const invoiceDocument = importedItems.find((item) => item.kind === "document" && item.label === "Rechnung RE-2026-0007");
+    expect(invoiceDocument?.checksum).toMatch(/^[a-f0-9]{64}$/);
+    const generatedInvoice = getDb().select().from(documents).all().find((row) => row.title === "Rechnung RE-2026-0007");
+    expect(generatedInvoice?.category).toBe("invoice");
+    expect(generatedInvoice?.mimeType).toBe("application/pdf");
+    expect(generatedInvoice?.fileName).toBe("RE-2026-0007.pdf");
+    expect(generatedInvoice?.sizeBytes).toBeGreaterThan(0);
+    const generatedBytes = fs.readFileSync(path.join(dir, "data", "uploads", generatedInvoice!.storedName));
+    expect(generatedBytes.subarray(0, 5).toString()).toBe("%PDF-");
     expect(getDb().select().from(invoices).all()).toHaveLength(baselineInvoices);
     expect(getDb().select().from(journalEntries).all()).toHaveLength(baselineJournal);
 
@@ -303,6 +316,30 @@ describe("handover end to end", () => {
 
     expect((await importPackage(text)).error).toContain("already imported");
     expect((await importPackage(dossierText(handoverId), passphrase, "dossier.html", "text/html")).error).toContain("already imported");
+  });
+
+  it("adds a draft invoice as a generated PDF document", async () => {
+    const customerId = createCustomer("Entwurf Kunde");
+    const projectId = createProject(customerId, "Entwurf Projekt");
+    const draftInvoiceId = Number(
+      getDb()
+        .insert(invoices)
+        .values({ companyId: activeCompanyId(), customerId, number: null, status: "draft", issueDate: "2026-03-01", serviceDate: "2026-03-01", dueDate: "2026-03-15" })
+        .run().lastInsertRowid,
+    );
+    const handoverId = await createHandover("Entwurf Rechnung", projectId);
+    const view = handoverView(handoverId)!;
+    expect(view.invoices.find((invoice) => invoice.id === draftInvoiceId)?.selected).toBe(true);
+    expect((await saveHandoverScope(initialState, scopeForm(handoverId, { invoices: [draftInvoiceId] }))).error).toBe("");
+    expect((await seal(handoverId)).error).toBe("");
+
+    await importOk(packageText(handoverId));
+    const accepted = getDb().select().from(handovers).where(eq(handovers.status, "accepted")).orderBy(handovers.id).all().at(-1)!;
+    const generated = getDb().select().from(documents).all().find((row) => row.title === `Rechnung #${draftInvoiceId}`);
+    expect(generated?.category).toBe("invoice");
+    expect(generated?.mimeType).toBe("application/pdf");
+    expect(generated?.sizeBytes).toBeGreaterThan(0);
+    expect(getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, accepted.id)).all().some((item) => item.kind === "invoice")).toBe(true);
   });
 
   it("validates drafts, passphrases, and every status transition", async () => {

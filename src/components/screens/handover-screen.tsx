@@ -191,6 +191,7 @@ function ScopeCard({ data }: { data: Handover }) {
               ))}
             </div>
           )}
+          <p className="mt-1 text-xs leading-relaxed text-muted">{t("handover.invoiceDocumentHint")}</p>
         </div>
         <div>
           <h3 className="text-sm font-medium">{t("handover.documents")}</h3>

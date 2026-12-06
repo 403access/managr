@@ -27,6 +27,7 @@ import { credentialHint } from "@/domain/vault";
 import { loadCompany, loadHandover, loadInvoice, listHandoverItems } from "./queries";
 import { decryptLocal, encryptLocal, envelopeFromFile, openEnvelope, sealEnvelope, sha256Hex } from "./crypto";
 import { removeUpload, saveBytes, storedFilePath } from "./files";
+import { invoicePdf, invoicePdfFilename, invoicePdfTitle } from "./invoice-pdf";
 
 const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 const DOCUMENT_CATEGORIES = ["corporate", "tax", "invoice", "employment", "insurance", "other"] as const;
@@ -92,7 +93,7 @@ export type HandoverScope = {
  * Reads the live rows behind a draft. A sealed package gets a snapshot, so a
  * later edit or a soft delete cannot rewrite what was handed over.
  */
-export function collectHandoverScope(handoverId: number): HandoverScope {
+export async function collectHandoverScope(handoverId: number): Promise<HandoverScope> {
   const handover = loadHandover(handoverId);
   if (!handover) throw new Error("Handover not found.");
   const company = loadCompany();
@@ -139,8 +140,9 @@ export function collectHandoverScope(handoverId: number): HandoverScope {
       }
       const invoice = loadInvoice(item.refId);
       if (!invoice || invoice.invoice.companyId !== company.id) continue;
+      const number = invoice.invoice.number ?? `#${invoice.invoice.id}`;
       invoiceRows.push({
-        number: invoice.invoice.number ?? `#${invoice.invoice.id}`,
+        number,
         status: invoice.invoice.status,
         issueDate: invoice.invoice.issueDate,
         serviceDate: invoice.invoice.serviceDate,
@@ -158,7 +160,28 @@ export function collectHandoverScope(handoverId: number): HandoverScope {
           netCents: line.netCents,
         })),
       });
-      labels.push(`Invoice: ${invoice.invoice.number ?? `#${invoice.invoice.id}`}`);
+      labels.push(`Invoice: ${number}`);
+      // The generated invoice is a document too. A handover must carry the
+      // printable file, not only the structured snapshot.
+      let pdf: Uint8Array;
+      try {
+        pdf = await invoicePdf(invoice);
+      } catch (error) {
+        throw new Error(`The invoice ${number} could not be rendered as a PDF: ${error instanceof Error ? error.message : "unknown error"}`);
+      }
+      const pdfBytes = Buffer.from(pdf);
+      documentRows.push({
+        title: invoicePdfTitle(invoice.invoice.number, invoice.invoice.id),
+        category: "invoice",
+        fileName: invoicePdfFilename(invoice.invoice.number, invoice.invoice.id),
+        mimeType: "application/pdf",
+        notes: `Generierte Rechnung ${number}`,
+        sha256: sha256Hex(pdfBytes),
+        dataBase64: pdfBytes.toString("base64"),
+        generated: true,
+      });
+      documentBytes += pdfBytes.length;
+      labels.push(`Document: ${invoicePdfTitle(invoice.invoice.number, invoice.invoice.id)}`);
       continue;
     }
     if (item.kind === "document") {
@@ -233,7 +256,7 @@ function readStoredInvoice(payloadJson: string): HandoverInvoiceSnapshot | null 
   }
 }
 
-export function buildHandoverPayload(handoverId: number): HandoverPayload {
+export async function buildHandoverPayload(handoverId: number): Promise<HandoverPayload> {
   const handover = loadHandover(handoverId);
   if (!handover) throw new Error("Handover not found.");
   const company = loadCompany();
@@ -243,7 +266,7 @@ export function buildHandoverPayload(handoverId: number): HandoverPayload {
   const customer = project?.customerId == null
     ? null
     : db.select().from(customers).where(eq(customers.id, project.customerId)).get();
-  const scope = collectHandoverScope(handoverId);
+  const scope = await collectHandoverScope(handoverId);
   const customerName = customer?.name ?? "";
   const summary = handoverManifest({
     project: project?.name ?? handover.title,
@@ -291,13 +314,13 @@ export type SealedHandover = {
 };
 
 /** Encrypts the snapshot with the passphrase and records the immutable package. */
-export function sealHandover(handoverId: number, passphrase: string): SealedHandover {
+export async function sealHandover(handoverId: number, passphrase: string): Promise<SealedHandover> {
   const handover = loadHandover(handoverId);
   if (!handover) throw new Error("Handover not found.");
   if (handover.status !== "draft") throw new Error("Only a draft handover can be sealed.");
   const problem = passphraseProblem(passphrase);
   if (problem) throw new Error(problem);
-  const payload = buildHandoverPayload(handoverId);
+  const payload = await buildHandoverPayload(handoverId);
   if (payload.tasks.length + payload.invoices.length + payload.documents.length + payload.credentials.length + payload.notes.length === 0) {
     throw new Error("Choose at least one task, invoice, document, credential, or note before sealing.");
   }
@@ -326,6 +349,30 @@ export function sealHandover(handoverId: number, passphrase: string): SealedHand
     })
     .where(eq(handovers.id, handoverId))
     .run();
+  // Show the generated invoice PDFs in the sealed scope as well. They are
+  // package artifacts, not rows in the source documents table.
+  const generatedDocuments = payload.documents.filter((document) => document.generated);
+  if (generatedDocuments.length > 0) {
+    const maxOrder = getDb()
+      .select({ sortOrder: handoverItems.sortOrder })
+      .from(handoverItems)
+      .where(eq(handoverItems.handoverId, handoverId))
+      .all()
+      .reduce((max, row) => Math.max(max, row.sortOrder), 0);
+    generatedDocuments.forEach((document, index) => {
+      getDb().insert(handoverItems).values({
+        handoverId,
+        kind: "document",
+        refId: null,
+        label: document.title,
+        detail: "PDF · generated",
+        checksum: document.sha256,
+        included: true,
+        sortOrder: maxOrder + 1 + index,
+        createdAt: now,
+      }).run();
+    });
+  }
   addEvent(handoverId, "sealed", "draft", "sealed", { counts: payload.summary.counts, sizeBytes: bytes.length }, hash);
   return { status: "sealed", fileName, dossierName, sha256: hash, sizeBytes: bytes.length, counts: payload.summary.counts };
 }
