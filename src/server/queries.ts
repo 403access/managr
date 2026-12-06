@@ -17,6 +17,9 @@ import {
   documents,
   employees,
   founderHealth,
+  handoverEvents,
+  handoverItems,
+  handovers,
   invoiceLines,
   invoiceTemplates,
   invoices,
@@ -37,6 +40,7 @@ import {
   tasks,
   timeEntries,
   timeEntryActivities,
+  vaultEntries,
 } from "@/db/schema";
 import type { AccountType, PnlGroup } from "@/domain/accounts";
 import { ACCOUNTS, signedBalance } from "@/domain/accounts";
@@ -748,6 +752,100 @@ export function listBankTransactions(companyId = loadCompany().id, from?: string
     .where(and(...conditions))
     .orderBy(desc(bankTransactions.bookedOn), desc(bankTransactions.settledAt), desc(bankTransactions.id))
     .limit(5000)
+    .all();
+}
+
+export function listVaultEntries(projectId: number | null = null) {
+  const conditions = [eq(vaultEntries.companyId, loadCompany().id), isNull(vaultEntries.deletedAt)];
+  if (projectId !== null) conditions.push(eq(vaultEntries.projectId, projectId));
+  return getDb()
+    .select({
+      id: vaultEntries.id,
+      projectId: vaultEntries.projectId,
+      projectName: projects.name,
+      label: vaultEntries.label,
+      username: vaultEntries.username,
+      secretHint: vaultEntries.secretHint,
+      url: vaultEntries.url,
+      notes: vaultEntries.notes,
+      createdAt: vaultEntries.createdAt,
+      updatedAt: vaultEntries.updatedAt,
+    })
+    .from(vaultEntries)
+    .leftJoin(projects, eq(projects.id, vaultEntries.projectId))
+    .where(and(...conditions))
+    .orderBy(asc(projects.name), asc(vaultEntries.label))
+    .all();
+}
+
+export function loadVaultEntry(id: number) {
+  return getDb()
+    .select()
+    .from(vaultEntries)
+    .where(and(eq(vaultEntries.id, id), eq(vaultEntries.companyId, loadCompany().id), isNull(vaultEntries.deletedAt)))
+    .get();
+}
+
+export function listHandovers() {
+  return getDb()
+    .select({
+      id: handovers.id,
+      projectId: handovers.projectId,
+      projectName: projects.name,
+      customerId: handovers.customerId,
+      customerName: customers.name,
+      origin: handovers.origin,
+      title: handovers.title,
+      recipient: handovers.recipient,
+      recipientEmail: handovers.recipientEmail,
+      note: handovers.note,
+      status: handovers.status,
+      expiresOn: handovers.expiresOn,
+      packageFileName: handovers.packageFileName,
+      packageHtmlName: handovers.packageHtmlName,
+      packageSha256: handovers.packageSha256,
+      packageSizeBytes: handovers.packageSizeBytes,
+      manifestJson: handovers.manifestJson,
+      sourceRef: handovers.sourceRef,
+      sourceCompany: handovers.sourceCompany,
+      sealedAt: handovers.sealedAt,
+      deliveredAt: handovers.deliveredAt,
+      acceptedAt: handovers.acceptedAt,
+      revokedAt: handovers.revokedAt,
+      createdAt: handovers.createdAt,
+      updatedAt: handovers.updatedAt,
+    })
+    .from(handovers)
+    .leftJoin(projects, eq(projects.id, handovers.projectId))
+    .leftJoin(customers, eq(customers.id, handovers.customerId))
+    .where(and(eq(handovers.companyId, loadCompany().id), isNull(handovers.deletedAt)))
+    .orderBy(desc(handovers.createdAt), desc(handovers.id))
+    .all();
+}
+
+export function loadHandover(id: number) {
+  return getDb()
+    .select()
+    .from(handovers)
+    .where(and(eq(handovers.id, id), eq(handovers.companyId, loadCompany().id), isNull(handovers.deletedAt)))
+    .get();
+}
+
+export function listHandoverItems(handoverId: number) {
+  return getDb()
+    .select()
+    .from(handoverItems)
+    .where(eq(handoverItems.handoverId, handoverId))
+    .orderBy(asc(handoverItems.sortOrder), asc(handoverItems.id))
+    .all();
+}
+
+export function listHandoverEvents(handoverId: number) {
+  return getDb()
+    .select()
+    .from(handoverEvents)
+    .where(eq(handoverEvents.handoverId, handoverId))
+    .orderBy(desc(handoverEvents.at), desc(handoverEvents.id))
     .all();
 }
 

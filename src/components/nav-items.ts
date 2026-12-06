@@ -1,6 +1,6 @@
-export type NavIcon = "desk" | "invoices" | "customers" | "time" | "dates" | "tax" | "company" | "ledger" | "cashflow" | "bank" | "people" | "documents" | "legal" | "projects" | "analytics" | "milestones" | "sources" | "settings" | "assistant" | "trash";
+export type NavIcon = "desk" | "invoices" | "customers" | "time" | "dates" | "tax" | "company" | "ledger" | "cashflow" | "bank" | "people" | "documents" | "vault" | "handovers" | "legal" | "projects" | "analytics" | "milestones" | "sources" | "settings" | "assistant" | "trash";
 
-export type NavItem = { href: string; labelKey: "nav.desk" | "nav.invoices" | "nav.customers" | "nav.time" | "nav.dates" | "nav.tax" | "nav.company" | "nav.ledger" | "nav.cashflow" | "nav.bank" | "nav.people" | "nav.documents" | "nav.legal" | "nav.projects" | "nav.analytics" | "nav.milestones" | "nav.sources" | "nav.settings" | "nav.assistant" | "nav.trash"; icon: NavIcon };
+export type NavItem = { href: string; labelKey: "nav.desk" | "nav.invoices" | "nav.customers" | "nav.time" | "nav.dates" | "nav.tax" | "nav.company" | "nav.ledger" | "nav.cashflow" | "nav.bank" | "nav.people" | "nav.documents" | "nav.vault" | "nav.handovers" | "nav.legal" | "nav.projects" | "nav.analytics" | "nav.milestones" | "nav.sources" | "nav.settings" | "nav.assistant" | "nav.trash"; icon: NavIcon };
 
 export const primaryNav: NavItem[] = [
   { href: "/", labelKey: "nav.desk", icon: "desk" },
@@ -22,6 +22,8 @@ export const moreNav: NavItem[] = [
   { href: "/analytics", labelKey: "nav.analytics", icon: "analytics" },
   { href: "/milestones", labelKey: "nav.milestones", icon: "milestones" },
   { href: "/documents", labelKey: "nav.documents", icon: "documents" },
+  { href: "/vault", labelKey: "nav.vault", icon: "vault" },
+  { href: "/handovers", labelKey: "nav.handovers", icon: "handovers" },
   { href: "/legal", labelKey: "nav.legal", icon: "legal" },
   { href: "/sources", labelKey: "nav.sources", icon: "sources" },
   { href: "/trash", labelKey: "nav.trash", icon: "trash" },

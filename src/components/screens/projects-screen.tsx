@@ -185,6 +185,9 @@ function ProjectDetailPanel({
         <button type="button" className={buttonClass("quiet")} onClick={() => setEditing((open) => !open)}>
           {editing ? t("common.close") : t("common.edit")}
         </button>
+        <Link href="/handovers" className={buttonClass("quiet")}>
+          {t("handovers.new")}
+        </Link>
         {project.customerId !== null ? (
           <Link href={`/analytics/report?customer=${project.customerId}`} className={buttonClass("quiet")}>
             {t("projects.report")}

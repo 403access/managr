@@ -67,6 +67,7 @@ import { customerBuyerReferenceProblem, invoiceBuyerReferenceProblem, reviewXRec
 import { socialInput } from "./people";
 import { entryLines, payrollSourceId, postJournal } from "./posting";
 import { checkXRechnungXml } from "./validator";
+import { ensureInvoiceHandover } from "./invoice-handover";
 import { webEnabled, webFetch, webSearch } from "./web";
 import { toXRechnungInput, xrechnungFile } from "./xrechnung";
 import {
@@ -92,9 +93,12 @@ import {
   customersView,
   deskView,
   documentsView,
+  handoverView,
+  handoversView,
   invoiceView,
   invoicesView,
   legalView,
+  vaultView,
   ledgerView,
   cashflowView,
   bankView,
@@ -555,6 +559,24 @@ export const tools: DeskTool[] = [
     description: "Stored documents with category and size. The file contents are not readable through this tool.",
     input: {},
     run: () => documentsView(),
+  }),
+  tool({
+    name: "read_vault",
+    description: "Project credential labels, usernames, URLs, and masked hints. The plaintext secret is never returned and cannot be read through a tool.",
+    input: {},
+    run: () => vaultView(),
+  }),
+  tool({
+    name: "read_handovers",
+    description: "Project handovers with their status, recipient, item counts, and whether an encrypted package exists. Secrets stay inside the package.",
+    input: {},
+    run: () => handoversView(),
+  }),
+  tool({
+    name: "read_handover",
+    description: "One handover with its scope, masked credentials, imported invoice evidence, and append-only history. It cannot be sealed or imported through a tool because both need the passphrase.",
+    input: { handoverId: z.number().int().positive().describe("The id from read_handovers.") },
+    run: (input) => handoverView(input.handoverId) ?? { error: "Handover not found." },
   }),
   tool({
     name: "read_legal",
@@ -1291,9 +1313,9 @@ export const tools: DeskTool[] = [
   }),
   tool({
     name: "issue_invoice",
-    description: "Issue a draft: assign the next number and post the receivable. Fails while the §14 UStG or §35a GmbHG particulars are missing.",
+    description: "Issue a draft: assign the next number, post the receivable, and add the generated invoice PDF to a draft handover. Fails while the §14 UStG or §35a GmbHG particulars are missing.",
     input: { invoiceId: z.number().int().positive() },
-    run: (input) => {
+    run: async (input) => {
       const loaded = requireInvoice(input.invoiceId);
       if (loaded.invoice.status !== "draft") throw new Error("Only a draft can be issued.");
       const company = requireCompany();
@@ -1317,7 +1339,14 @@ export const tools: DeskTool[] = [
         db.update(invoices).set({ number, status: "issued", journalEntryId: entryId }).where(eq(invoices.id, invoice.id)).run();
         return { number, journalEntryId: entryId };
       });
-      return { invoiceId: invoice.id, ...result, grossCents: loaded.grossCents };
+      let handover: Awaited<ReturnType<typeof ensureInvoiceHandover>> | null = null;
+      let handoverError = "";
+      try {
+        handover = await ensureInvoiceHandover(invoice.id);
+      } catch (error) {
+        handoverError = error instanceof Error ? error.message : "The handover could not be created.";
+      }
+      return { invoiceId: invoice.id, ...result, grossCents: loaded.grossCents, handover, handoverError };
     },
   }),
   tool({
