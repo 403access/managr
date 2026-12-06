@@ -18,6 +18,7 @@
     "db:prod:set": "tsx scripts/databases.ts set production",
     "db:prod:init": "tsx scripts/databases.ts init production",
     "db:time-activities": "tsx scripts/migrate-time-activities.ts",
+    "db:invoice-handovers": "NODE_OPTIONS=--conditions=react-server tsx --tsconfig tsconfig.json scripts/backfill-invoice-handovers.ts",
     "data:bank-codes": "tsx scripts/build-bank-codes.ts",
     "qonto:check": "tsx scripts/qonto-check.ts",
     "fints:check": "tsx scripts/fints-check.ts",

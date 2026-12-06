@@ -92,6 +92,9 @@ export function HandoversScreen() {
                         {` · ${t("handover.credentialCount", { count: handover.counts.credentials })}`}
                         {` · ${t("handover.noteCount", { count: handover.counts.notes })}`}
                       </p>
+                      {handover.origin === "invoice" ? (
+                        <p className="mt-1 text-xs text-muted">{t("handovers.fromInvoice")}</p>
+                      ) : null}
                     </div>
                     <div className="flex flex-col items-end gap-1">
                       <Pill tone={handover.status}>{label(handover.status)}</Pill>

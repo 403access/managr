@@ -31,10 +31,13 @@ import {
   revealVaultSecret,
   saveHandover,
   saveHandoverScope,
+  saveInvoice,
   saveVaultEntry,
   sealHandover,
 } from "@/server/actions";
 import { decryptLocal, encryptLocal, sealEnvelope, sha256Hex } from "@/server/crypto";
+import { ensureInvoiceDocument, ensureInvoiceHandover } from "@/server/invoice-handover";
+import { loadInvoice } from "@/server/queries";
 import { saveBytes } from "@/server/files";
 import { initialState } from "@/server/form";
 import { loadHandover } from "@/server/queries";
@@ -73,6 +76,11 @@ function form(values: Record<string, string | number | undefined>): FormData {
     if (value !== undefined) data.set(key, String(value));
   }
   return data;
+}
+
+function toolData<T>(result: Awaited<ReturnType<typeof runTool>>): T {
+  if (!result.ok) throw new Error(result.error);
+  return result.data as T;
 }
 
 function activeCompanyId(): number {
@@ -236,7 +244,7 @@ describe("handover end to end", () => {
     const customerId = createCustomer("Beispiel GmbH");
     const projectId = createProject(customerId, "Website Relaunch");
     const taskId = createTask(projectId, "Startseite umsetzen", true);
-    const invoiceId = createInvoice(customerId, "RE-2026-0007");
+    const invoiceId = createInvoice(customerId, "RE-2026-9007");
     const document = createDocument("Konzept", "streng-geheimer-entwurf");
     const credentialId = createCredential(projectId, "Staging", "staging-password-123");
     const baselineInvoices = getDb().select().from(invoices).all().length;
@@ -294,14 +302,14 @@ describe("handover end to end", () => {
 
     const importedItems = getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, accepted.id)).all();
     const invoiceItem = importedItems.find((item) => item.kind === "invoice");
-    expect(invoiceItem?.payloadJson).toContain("RE-2026-0007");
+    expect(invoiceItem?.payloadJson).toContain("RE-2026-9007");
     expect(importedItems.find((item) => item.kind === "document" && item.label === "Konzept")?.checksum).toBe(sha256Hex("streng-geheimer-entwurf"));
-    const invoiceDocument = importedItems.find((item) => item.kind === "document" && item.label === "Rechnung RE-2026-0007");
+    const invoiceDocument = importedItems.find((item) => item.kind === "document" && item.label === "Rechnung RE-2026-9007");
     expect(invoiceDocument?.checksum).toMatch(/^[a-f0-9]{64}$/);
-    const generatedInvoice = getDb().select().from(documents).all().find((row) => row.title === "Rechnung RE-2026-0007");
+    const generatedInvoice = getDb().select().from(documents).all().find((row) => row.title === "Rechnung RE-2026-9007");
     expect(generatedInvoice?.category).toBe("invoice");
     expect(generatedInvoice?.mimeType).toBe("application/pdf");
-    expect(generatedInvoice?.fileName).toBe("RE-2026-0007.pdf");
+    expect(generatedInvoice?.fileName).toBe("RE-2026-9007.pdf");
     expect(generatedInvoice?.sizeBytes).toBeGreaterThan(0);
     const generatedBytes = fs.readFileSync(path.join(dir, "data", "uploads", generatedInvoice!.storedName));
     expect(generatedBytes.subarray(0, 5).toString()).toBe("%PDF-");
@@ -311,11 +319,137 @@ describe("handover end to end", () => {
     const importedView = handoverView(accepted.id)!;
     expect(importedView.canEdit).toBe(false);
     expect(importedView.nextStatuses).toEqual([]);
-    expect(importedView.items.some((item) => item.kind === "invoice" && item.refId === null && item.invoice?.number === "RE-2026-0007")).toBe(true);
+    expect(importedView.items.some((item) => item.kind === "invoice" && item.refId === null && item.invoice?.number === "RE-2026-9007")).toBe(true);
     expect((await seal(accepted.id)).error).toContain("draft");
 
     expect((await importPackage(text)).error).toContain("already imported");
     expect((await importPackage(dossierText(handoverId), passphrase, "dossier.html", "text/html")).error).toContain("already imported");
+  });
+
+  it("creates a draft handover and PDF when an invoice is issued through the tool", async () => {
+    const customerId = toolData<{ id: number }>(
+      await runTool("save_customer", {
+        name: unique("Auto Kunde GmbH"),
+        street: "Teststraße 4",
+        postalCode: "10115",
+        city: "Berlin",
+        website: "https://auto-kunde.example",
+      }),
+    ).id;
+    const draftId = toolData<{ invoiceId: number }>(
+      await runTool("create_invoice", {
+        customerId,
+        issueDate: "2026-06-01",
+        serviceDate: "2026-06-01",
+        dueDate: "2026-06-15",
+        lines: [{ description: "Leistung", quantity: "2", unitNet: "500,00", vatBps: 1900 }],
+      }),
+    ).invoiceId;
+    const issuedData = toolData<{
+      handover: { handoverId: number; documentId: number; createdHandover: boolean; createdDocument: boolean } | null;
+      handoverError: string;
+    }>(await runTool("issue_invoice", { invoiceId: draftId }));
+    expect(issuedData.handoverError).toBe("");
+    expect(issuedData.handover?.createdHandover).toBe(true);
+    expect(issuedData.handover?.createdDocument).toBe(true);
+
+    const handover = getDb().select().from(handovers).where(eq(handovers.id, issuedData.handover!.handoverId)).get()!;
+    expect(handover.origin).toBe("invoice");
+    expect(handover.status).toBe("draft");
+    expect(handover.customerId).toBe(customerId);
+    expect(handover.title).toContain("Auto Kunde");
+    const document = getDb().select().from(documents).where(eq(documents.sourceInvoiceId, draftId)).get()!;
+    expect(document.category).toBe("invoice");
+    expect(fs.readFileSync(path.join(dir, "data", "uploads", document.storedName)).subarray(0, 5).toString()).toBe("%PDF-");
+    const items = getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, handover.id)).all();
+    expect(items.some((item) => item.kind === "invoice" && item.refId === draftId)).toBe(true);
+    expect(items.some((item) => item.kind === "document" && item.refId === document.id)).toBe(true);
+    expect(handoversView().handovers.find((row) => row.id === handover.id)?.origin).toBe("invoice");
+
+    const again = await ensureInvoiceHandover(draftId);
+    expect(again.createdHandover).toBe(false);
+    expect(again.createdDocument).toBe(false);
+    expect(getDb().select().from(handovers).where(eq(handovers.customerId, customerId)).all()).toHaveLength(1);
+    expect(getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, handover.id)).all()).toHaveLength(items.length);
+  });
+
+  it("creates a draft handover when the invoice form issues directly", async () => {
+    const customerId = toolData<{ id: number }>(
+      await runTool("save_customer", {
+        name: unique("Formular Kunde GmbH"),
+        street: "Formularweg 5",
+        postalCode: "10115",
+        city: "Berlin",
+      }),
+    ).id;
+    const payload = {
+      invoiceId: null,
+      customerMode: "existing",
+      customerId,
+      newCustomer: { kind: "business", name: "", street: "", postalCode: "", city: "", country: "Deutschland", email: "", vatId: "" },
+      issueDate: "2026-07-01",
+      serviceDate: "2026-07-01",
+      dueDate: "2026-07-15",
+      notes: "",
+      buyerReference: "",
+      amountDisplay: "net",
+      lineGrouping: null,
+      showCustomerInLines: true,
+      showProjectInLines: true,
+      lines: [{ description: "Leistung", quantity: "1", unitNet: "500,00", vatBps: 1900, descriptionEdited: false, timeEntryId: null, timeActivityId: null }],
+    };
+    await saveInvoice(initialState, form({ intent: "issue", payload: JSON.stringify(payload) }));
+    const invoice = getDb().select().from(invoices).where(eq(invoices.customerId, customerId)).get()!;
+    expect(invoice.status).toBe("issued");
+    const handover = getDb().select().from(handovers).where(eq(handovers.customerId, customerId)).get()!;
+    expect(handover.origin).toBe("invoice");
+    expect(handover.status).toBe("draft");
+    const document = getDb().select().from(documents).where(eq(documents.sourceInvoiceId, invoice.id)).get()!;
+    expect(document.category).toBe("invoice");
+    expect(getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, handover.id)).all().some((item) => item.kind === "invoice" && item.refId === invoice.id)).toBe(true);
+  });
+
+  it("replaces a draft invoice PDF when the invoice gets its final number", async () => {
+    const customerId = toolData<{ id: number }>(
+      await runTool("save_customer", {
+        name: unique("Draft Final GmbH"),
+        street: "Finalweg 6",
+        postalCode: "10115",
+        city: "Berlin",
+      }),
+    ).id;
+    const draftId = toolData<{ invoiceId: number }>(
+      await runTool("create_invoice", {
+        customerId,
+        issueDate: "2026-08-01",
+        serviceDate: "2026-08-01",
+        dueDate: "2026-08-15",
+        lines: [{ description: "Leistung", quantity: "1", unitNet: "500,00", vatBps: 1900 }],
+      }),
+    ).invoiceId;
+    const handoverId = await createHandover("Entwurf zu Final", null);
+    expect((await saveHandoverScope(initialState, scopeForm(handoverId, { invoices: [draftId] }, false))).error).toBe("");
+    const draftDocument = await ensureInvoiceDocument(loadInvoice(draftId)!);
+    expect(draftDocument.created).toBe(true);
+    const draftRow = getDb().select().from(documents).where(eq(documents.id, draftDocument.documentId)).get()!;
+    expect(draftRow.title).toBe(`Rechnung #${draftId}`);
+    expect(draftRow.fileName).toBe(`rechnung-${draftId}.pdf`);
+    const handoversBefore = getDb().select().from(handovers).all().length;
+
+    const issued = toolData<{ handover: { handoverId: number; documentId: number } | null; handoverError: string }>(
+      await runTool("issue_invoice", { invoiceId: draftId }),
+    );
+    expect(issued.handoverError).toBe("");
+    expect(issued.handover?.handoverId).toBe(handoverId);
+    expect(issued.handover?.documentId).toBe(draftDocument.documentId);
+    const finalRow = getDb().select().from(documents).where(eq(documents.id, draftDocument.documentId)).get()!;
+    expect(finalRow.title).toMatch(/^Rechnung RE-/);
+    expect(finalRow.fileName).toMatch(/^RE-.*\.pdf$/);
+    expect(getDb().select().from(documents).where(eq(documents.sourceInvoiceId, draftId)).all()).toHaveLength(1);
+    const items = getDb().select().from(handoverItems).where(eq(handoverItems.handoverId, handoverId)).all();
+    expect(items.find((item) => item.kind === "invoice")?.label).toMatch(/^RE-/);
+    expect(items.find((item) => item.kind === "document")?.label).toBe(finalRow.title);
+    expect(getDb().select().from(handovers).all()).toHaveLength(handoversBefore);
   });
 
   it("adds a draft invoice as a generated PDF document", async () => {

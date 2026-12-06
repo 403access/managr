@@ -792,6 +792,9 @@ export function listHandovers() {
       id: handovers.id,
       projectId: handovers.projectId,
       projectName: projects.name,
+      customerId: handovers.customerId,
+      customerName: customers.name,
+      origin: handovers.origin,
       title: handovers.title,
       recipient: handovers.recipient,
       recipientEmail: handovers.recipientEmail,
@@ -814,6 +817,7 @@ export function listHandovers() {
     })
     .from(handovers)
     .leftJoin(projects, eq(projects.id, handovers.projectId))
+    .leftJoin(customers, eq(customers.id, handovers.customerId))
     .where(and(eq(handovers.companyId, loadCompany().id), isNull(handovers.deletedAt)))
     .orderBy(desc(handovers.createdAt), desc(handovers.id))
     .all();

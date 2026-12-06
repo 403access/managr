@@ -79,6 +79,8 @@ export type HandoverDocumentSnapshot = {
   dataBase64: string;
   /** A generated invoice PDF, added automatically for every included invoice. */
   generated?: boolean;
+  /** The stored document row, when the PDF already exists in the desk. */
+  sourceDocumentId?: number;
 };
 
 export type HandoverCredentialSnapshot = {

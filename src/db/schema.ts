@@ -364,8 +364,10 @@ export const documents = sqliteTable("documents", {
   sizeBytes: integer("size_bytes").notNull(),
   notes: text("notes").notNull().default(""),
   uploadedAt: text("uploaded_at").notNull(),
+  /** The invoice whose generated PDF this document is. At most one per invoice. */
+  sourceInvoiceId: integer("source_invoice_id").references(() => invoices.id, { onDelete: "set null" }),
   deletedAt: text("deleted_at"),
-});
+}, (table) => [uniqueIndex("documents_source_invoice_unique").on(table.sourceInvoiceId)]);
 
 export const obligationStates = sqliteTable(
   "obligation_states",
@@ -658,11 +660,14 @@ export const handovers = sqliteTable("handovers", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   companyId: integer("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
   projectId: integer("project_id").references(() => projects.id, { onDelete: "set null" }),
+  customerId: integer("customer_id").references(() => customers.id, { onDelete: "set null" }),
   title: text("title").notNull(),
   recipient: text("recipient").notNull().default(""),
   recipientEmail: text("recipient_email").notNull().default(""),
   note: text("note").notNull().default(""),
   status: text("status").notNull().default("draft"),
+  /** `manual` or `invoice` when the handover was opened by an issued invoice. */
+  origin: text("origin").notNull().default("manual"),
   expiresOn: text("expires_on"),
   packageFileName: text("package_file_name").notNull().default(""),
   packageHtmlName: text("package_html_name").notNull().default(""),
@@ -678,7 +683,10 @@ export const handovers = sqliteTable("handovers", {
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
   deletedAt: text("deleted_at"),
-}, (table) => [index("handovers_company_idx").on(table.companyId, table.status)]);
+}, (table) => [
+  index("handovers_company_idx").on(table.companyId, table.status),
+  index("handovers_company_customer_idx").on(table.companyId, table.customerId, table.status),
+]);
 
 export const handoverItems = sqliteTable("handover_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),

@@ -105,6 +105,7 @@ import { entryLines, payrollSourceId, postJournal } from "./posting";
 import { accountBalances, listSalaryPeriods, listShareholderLoans, loadCompany, loadHandover, loadVaultEntry, signedAccount } from "./queries";
 import { decryptLocal, encryptLocal } from "./crypto";
 import { importHandoverPackage, sealHandover as sealHandoverPackage } from "./handover";
+import { ensureInvoiceHandover } from "./invoice-handover";
 import {
   calculateTaxFiling as calculateFiling,
   checkTaxFiling as checkFiling,
@@ -1094,6 +1095,16 @@ export async function saveInvoice(_state: ActionState, formData: FormData): Prom
       }
       return id!;
     });
+    if (intent === "issue") {
+      // The invoice is already numbered and posted. A PDF or handover problem
+      // must not turn a successful issue into an error the user cannot undo;
+      // `bun run db:invoice-handovers` can repair it later.
+      try {
+        await ensureInvoiceHandover(invoiceId);
+      } catch (error) {
+        console.error("The invoice handover could not be created.", error);
+      }
+    }
     go(`/invoices/${invoiceId}`);
   } catch (error) {
     return failed(error);
@@ -2466,12 +2477,12 @@ export async function saveHandover(_state: ActionState, formData: FormData): Pro
     if (id) {
       const existing = requireDraftHandover(id);
       if (existing.companyId !== company.id) throw new Error("Handover not found.");
-      db.update(handovers).set(values).where(eq(handovers.id, id)).run();
+      db.update(handovers).set({ ...values, customerId: project?.customerId ?? existing.customerId }).where(eq(handovers.id, id)).run();
       recordHandoverEvent(id, "updated", existing.status, existing.status);
       return saved("Handover saved.");
     }
     const handoverId = Number(
-      db.insert(handovers).values({ companyId: company.id, status: "draft", createdAt: now, ...values }).run().lastInsertRowid,
+      db.insert(handovers).values({ companyId: company.id, status: "draft", origin: "manual", customerId: project?.customerId ?? null, createdAt: now, ...values }).run().lastInsertRowid,
     );
     if (project) {
       db.insert(handoverItems).values({

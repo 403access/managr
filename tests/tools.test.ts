@@ -13,6 +13,8 @@ let dir = "";
 beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "managr-tools-"));
   fs.cpSync(path.join(repo, "src/db/migrations"), path.join(dir, "src/db/migrations"), { recursive: true });
+  // Issuing an invoice now renders its PDF, whose template resolves fonts here.
+  fs.symlinkSync(path.join(repo, "node_modules"), path.join(dir, "node_modules"), "dir");
   process.chdir(dir);
   getDb();
 });

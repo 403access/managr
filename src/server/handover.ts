@@ -27,7 +27,7 @@ import { credentialHint } from "@/domain/vault";
 import { loadCompany, loadHandover, loadInvoice, listHandoverItems } from "./queries";
 import { decryptLocal, encryptLocal, envelopeFromFile, openEnvelope, sealEnvelope, sha256Hex } from "./crypto";
 import { removeUpload, saveBytes, storedFilePath } from "./files";
-import { invoicePdf, invoicePdfFilename, invoicePdfTitle } from "./invoice-pdf";
+import { ensureInvoiceDocument } from "./invoice-handover";
 
 const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
 const DOCUMENT_CATEGORIES = ["corporate", "tax", "invoice", "employment", "insurance", "other"] as const;
@@ -99,6 +99,9 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
   const company = loadCompany();
   if (handover.companyId !== company.id) throw new Error("Handover not found.");
   const items = listHandoverItems(handoverId).filter((item) => item.included);
+  const selectedDocumentIds = new Set(
+    items.filter((item) => item.kind === "document" && item.refId !== null).map((item) => item.refId!),
+  );
   const db = getDb();
   const labels: string[] = [];
   const taskRows: HandoverTaskSnapshot[] = [];
@@ -161,27 +164,29 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
         })),
       });
       labels.push(`Invoice: ${number}`);
-      // The generated invoice is a document too. A handover must carry the
-      // printable file, not only the structured snapshot.
-      let pdf: Uint8Array;
-      try {
-        pdf = await invoicePdf(invoice);
-      } catch (error) {
-        throw new Error(`The invoice ${number} could not be rendered as a PDF: ${error instanceof Error ? error.message : "unknown error"}`);
+      // The generated invoice is a document too. It is stored once, at issue
+      // time or by the backfill, and the package carries that same file.
+      const invoiceDocument = await ensureInvoiceDocument(invoice);
+      if (!selectedDocumentIds.has(invoiceDocument.documentId)) {
+        const document = db.select().from(documents).where(eq(documents.id, invoiceDocument.documentId)).get();
+        if (document) {
+          const bytes = fs.readFileSync(storedFilePath(document.storedName));
+          documentRows.push({
+            title: document.title,
+            category: document.category,
+            fileName: document.fileName,
+            mimeType: document.mimeType,
+            notes: document.notes,
+            sha256: invoiceDocument.checksum,
+            dataBase64: bytes.toString("base64"),
+            generated: true,
+            sourceDocumentId: document.id,
+          });
+          documentBytes += bytes.length;
+          labels.push(`Document: ${document.title}`);
+          selectedDocumentIds.add(document.id);
+        }
       }
-      const pdfBytes = Buffer.from(pdf);
-      documentRows.push({
-        title: invoicePdfTitle(invoice.invoice.number, invoice.invoice.id),
-        category: "invoice",
-        fileName: invoicePdfFilename(invoice.invoice.number, invoice.invoice.id),
-        mimeType: "application/pdf",
-        notes: `Generierte Rechnung ${number}`,
-        sha256: sha256Hex(pdfBytes),
-        dataBase64: pdfBytes.toString("base64"),
-        generated: true,
-      });
-      documentBytes += pdfBytes.length;
-      labels.push(`Document: ${invoicePdfTitle(invoice.invoice.number, invoice.invoice.id)}`);
       continue;
     }
     if (item.kind === "document") {
@@ -363,7 +368,7 @@ export async function sealHandover(handoverId: number, passphrase: string): Prom
       getDb().insert(handoverItems).values({
         handoverId,
         kind: "document",
-        refId: null,
+        refId: document.sourceDocumentId ?? null,
         label: document.title,
         detail: "PDF · generated",
         checksum: document.sha256,

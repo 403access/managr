@@ -22,7 +22,7 @@ Open [http://localhost:3000](http://localhost:3000). The first launch creates `d
 - **Tax** — VAT advance and annual, corporate-tax, and trade-tax returns: prepare, check, freeze the figures, record a manual filing, and export Mein ELSTER, CSV, or JSON. No ELSTER transmission.
 - **People** — employment, 2026 minijob / midijob / regular contribution estimates, vacation, salary history, a payroll journal, founder health cover, and an org chart.
 - **Time and projects** — time with §3/§4 ArbZG warnings, tasks, projects, deliverables, hourly rates at four levels, and a yearly analysis with a printable customer report. A read-only test run replays recorded days at `/time/playback`.
-- **Handovers and credentials** — bundle a project with tasks, invoices, documents, notes, and credentials into a passphrase-encrypted package. Every included invoice is also added as its generated PDF document. The same file imports into another managr desk or opens offline as a self-decrypting HTML dossier; project secrets sit in a local vault encrypted at rest, and an append-only history records every delivery step.
+- **Handovers and credentials** — bundle a project with tasks, invoices, documents, notes, and credentials into a passphrase-encrypted package. Issuing an invoice stores its generated PDF and attaches it to a draft handover for the customer/project; `bun run db:invoice-handovers` backfills invoices issued before the feature. The same file imports into another managr desk or opens offline as a self-decrypting HTML dossier; project secrets sit in a local vault encrypted at rest, and an append-only history records every delivery step.
 - **Obligations and legal** — VAT, wage tax, trade tax, corporate tax, social insurance, disclosure, IHK, Berufsgenossenschaft, custom deadlines, a legal checklist, and shareholder resolutions.
 - **Bank and money flow** — read-only Qonto and FinTS (Sparkasse/Volksbank) syncs per company; a year from invoicing to the tax office with the VAT chain and actual bank movements.
 - **Assistant and MCP** — a chat panel and an MCP endpoint over the same tools the screens use, with a confirmation gate for writes in the panel.
@@ -66,6 +66,7 @@ Production must start without demo books:
 ```bash
 bun run db:prod:init -- --name "Your UG (haftungsbeschränkt)"
 bun run db:prod:set -- --from ~/backup/managr.db
+bun run db:invoice-handovers   # attach existing finalized invoices to handovers
 ```
 
 Stop the desk before switching and start it again afterwards. Uploads in `data/uploads` are shared.
