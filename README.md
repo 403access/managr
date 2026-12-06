@@ -22,7 +22,7 @@ Open [http://localhost:3000](http://localhost:3000). The first launch creates `d
 - **Tax** — VAT advance and annual, corporate-tax, and trade-tax returns: prepare, check, freeze the figures, record a manual filing, and export Mein ELSTER, CSV, or JSON. No ELSTER transmission.
 - **People** — employment, 2026 minijob / midijob / regular contribution estimates, vacation, salary history, a payroll journal, founder health cover, and an org chart.
 - **Time and projects** — time with §3/§4 ArbZG warnings, tasks, projects, deliverables, hourly rates at four levels, and a yearly analysis with a printable customer report. A read-only test run replays recorded days at `/time/playback`.
-- **Handovers and credentials** — bundle a project with tasks, invoices, documents, notes, and credentials into a passphrase-encrypted package. Issuing an invoice stores its generated PDF and attaches it to a draft handover for the customer/project; `bun run db:invoice-handovers` backfills invoices issued before the feature. The same file imports into another managr desk or opens offline as a self-decrypting HTML explorer with project, task, invoice, document, note, and credential sections, file previews, downloads, and search; project secrets sit in a local vault encrypted at rest, and an append-only history records every delivery step.
+- **Collaborations and credentials** — a live customer workspace at `/handovers` with multiple projects, overall and project documents, invoices, tasks, and updates. A tokenized portal at `/portal/[token]` always shows the current state and can be protected with a passphrase and expiry. Issuing an invoice stores its generated PDF and attaches it to the collaboration; `bun run db:invoice-handovers` backfills invoices issued before the feature. Project secrets sit in a local vault encrypted at rest, and an optional encrypted snapshot still exports a self-decrypting HTML explorer.
 - **Obligations and legal** — VAT, wage tax, trade tax, corporate tax, social insurance, disclosure, IHK, Berufsgenossenschaft, custom deadlines, a legal checklist, and shareholder resolutions.
 - **Bank and money flow** — read-only Qonto and FinTS (Sparkasse/Volksbank) syncs per company; a year from invoicing to the tax office with the VAT chain and actual bank movements.
 - **Assistant and MCP** — a chat panel and an MCP endpoint over the same tools the screens use, with a confirmation gate for writes in the panel.
@@ -66,7 +66,7 @@ Production must start without demo books:
 ```bash
 bun run db:prod:init -- --name "Your UG (haftungsbeschränkt)"
 bun run db:prod:set -- --from ~/backup/managr.db
-bun run db:invoice-handovers   # attach existing finalized invoices to handovers
+bun run db:invoice-handovers   # attach existing finalized invoices to collaborations
 ```
 
 Stop the desk before switching and start it again afterwards. Uploads in `data/uploads` are shared.
@@ -96,7 +96,7 @@ bun run build
 
 ## Notes
 
-- One user, one computer, no sign-in. The database is a SQLite file; the browser never opens it. Handover packages are encrypted with a one-time passphrase that is never stored. The project vault is encrypted at rest with `data/.vault-key`; that key sits beside the database, so it protects a copied database, not a compromised machine. Back up `data/.vault-key` with the database: without it, the stored credentials cannot be read again.
+- One user, one computer, no sign-in for the desk. The database is a SQLite file; the browser never opens it. The customer portal is a tokenized link served by the desk, so the customer must reach it over the network or a tunnel. A portal passphrase is hashed, and the portal cookie is signed with `data/.share-key`. The project vault is encrypted at rest with `data/.vault-key`; both keys sit beside the database, so they protect a copied database, not a compromised machine. Back up `data/.vault-key` and `data/.share-key` with the database: without them, stored credentials and active portal cookies cannot be recovered.
 - The desk opens in German. Switch to English with DE/EN in the sidebar, or under Mehr on a phone. Dates and amounts stay in German format; a printed invoice stays German.
 - Deletes are soft and restorable from `/trash`.
 - The MCP endpoint is `http://127.0.0.1:3000/api/mcp` while the desk runs; the iPhone client uses `/api/tools`. Neither has a sign-in. Keep the desk on a trusted network.

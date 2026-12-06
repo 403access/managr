@@ -8,6 +8,7 @@ import {
   handoverDossierName,
   handoverFileName,
   handoverTotalItems,
+  isHandoverEditable,
   isHandoverEnvelope,
   nextHandoverStatuses,
   passphraseProblem,
@@ -30,25 +31,26 @@ describe("handover passphrase", () => {
   });
 });
 
-describe("handover status", () => {
-  it("moves draft to sealed to delivered to accepted", () => {
-    expect(canTransitionHandover("draft", "sealed")).toBe(true);
-    expect(canTransitionHandover("sealed", "delivered")).toBe(true);
-    expect(canTransitionHandover("delivered", "accepted")).toBe(true);
-    expect(canTransitionHandover("accepted", "revoked")).toBe(false);
-    expect(canTransitionHandover("accepted", "sealed")).toBe(false);
-    expect(canTransitionHandover("revoked", "draft")).toBe(false);
+describe("collaboration status", () => {
+  it("moves an active collaboration through paused and completed", () => {
+    expect(canTransitionHandover("active", "paused")).toBe(true);
+    expect(canTransitionHandover("paused", "active")).toBe(true);
+    expect(canTransitionHandover("active", "completed")).toBe(true);
+    expect(canTransitionHandover("completed", "active")).toBe(true);
+    expect(canTransitionHandover("completed", "archived")).toBe(true);
+    expect(canTransitionHandover("archived", "active")).toBe(true);
+    expect(canTransitionHandover("archived", "completed")).toBe(false);
+    expect(nextHandoverStatuses("active")).toEqual(["paused", "completed", "archived"]);
+    expect(nextHandoverStatuses("paused")).toEqual(["active", "completed", "archived"]);
+    expect(nextHandoverStatuses("completed")).toEqual(["active", "archived"]);
+    expect(nextHandoverStatuses("archived")).toEqual(["active"]);
   });
 
-  it("allows a draft or sealed handover to be revoked", () => {
-    expect(canTransitionHandover("draft", "revoked")).toBe(true);
-    expect(canTransitionHandover("sealed", "revoked")).toBe(true);
-    expect(canTransitionHandover("delivered", "revoked")).toBe(true);
-    expect(nextHandoverStatuses("draft")).toEqual(["sealed", "revoked"]);
-    expect(nextHandoverStatuses("sealed")).toEqual(["delivered", "accepted", "revoked"]);
-    expect(nextHandoverStatuses("delivered")).toEqual(["accepted", "revoked"]);
-    expect(nextHandoverStatuses("accepted")).toEqual([]);
-    expect(nextHandoverStatuses("revoked")).toEqual([]);
+  it("keeps every status editable except archived", () => {
+    expect(isHandoverEditable("active")).toBe(true);
+    expect(isHandoverEditable("paused")).toBe(true);
+    expect(isHandoverEditable("completed")).toBe(true);
+    expect(isHandoverEditable("archived")).toBe(false);
   });
 });
 

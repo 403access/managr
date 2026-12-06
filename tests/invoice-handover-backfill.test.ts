@@ -96,7 +96,7 @@ describe("invoice handover backfill", () => {
     const db = getDb();
     const handover = db.select().from(handovers).get()!;
     expect(handover.origin).toBe("invoice");
-    expect(handover.status).toBe("draft");
+    expect(handover.status).toBe("active");
     const document = db.select().from(documents).where(eq(documents.sourceInvoiceId, 1)).get()!;
     expect(document.category).toBe("invoice");
     expect(document.mimeType).toBe("application/pdf");

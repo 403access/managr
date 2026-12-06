@@ -2,7 +2,7 @@ import "server-only";
 import fs from "fs";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { customers, documents, handoverEvents, handoverItems, handovers, projects, tasks, timeEntries } from "@/db/schema";
+import { customers, documents, handoverEvents, handoverItems, handoverProjects, handovers, projects, tasks, timeEntries } from "@/db/schema";
 import { invoicePdf, invoicePdfFilename, invoicePdfTitle } from "./invoice-pdf";
 import { loadInvoice } from "./queries";
 import { removeUpload, saveBytes, storedFilePath } from "./files";
@@ -140,7 +140,7 @@ function findDraftHandoverWithInvoice(invoiceId: number, companyId: number) {
       eq(handoverItems.kind, "invoice"),
       eq(handoverItems.refId, invoiceId),
       eq(handovers.companyId, companyId),
-      eq(handovers.status, "draft"),
+      inArray(handovers.status, ["active", "paused"]),
       isNull(handovers.deletedAt),
     ))
     .orderBy(desc(handovers.id))
@@ -152,7 +152,7 @@ function findDraftHandoverForCustomer(companyId: number, customerId: number, pro
   const conditions = [
     eq(handovers.companyId, companyId),
     eq(handovers.customerId, customerId),
-    eq(handovers.status, "draft"),
+    inArray(handovers.status, ["active", "paused"]),
     isNull(handovers.deletedAt),
   ];
   conditions.push(projectId === null ? isNull(handovers.projectId) : eq(handovers.projectId, projectId));
@@ -174,7 +174,7 @@ function createInvoiceHandover(loaded: Loaded, projectId: number | null): number
         recipient: loaded.customer.name,
         recipientEmail: loaded.customer.email,
         note: "Automatisch aus gestellten Rechnungen.",
-        status: "draft",
+        status: "active",
         origin: "invoice",
         createdAt: now,
         updatedAt: now,
@@ -182,10 +182,12 @@ function createInvoiceHandover(loaded: Loaded, projectId: number | null): number
       .run().lastInsertRowid,
   );
   if (project) {
+    db.insert(handoverProjects).values({ handoverId, projectId: project.id, sortOrder: 0 }).run();
     db.insert(handoverItems).values({
       handoverId,
       kind: "project",
       refId: project.id,
+      projectId: project.id,
       label: project.name,
       detail: "Project",
       included: true,
@@ -202,6 +204,7 @@ function createInvoiceHandover(loaded: Loaded, projectId: number | null): number
         handoverId,
         kind: "task",
         refId: task.id,
+        projectId: project.id,
         label: task.title,
         detail: task.deliverable ? "deliverable" : task.status,
         included: true,
@@ -250,6 +253,7 @@ export async function ensureInvoiceHandover(invoiceId: number): Promise<InvoiceH
       handoverId: handover.id,
       kind: "invoice",
       refId: invoiceId,
+      projectId,
       label: number,
       detail: loaded.invoice.status,
       included: true,
@@ -271,6 +275,7 @@ export async function ensureInvoiceHandover(invoiceId: number): Promise<InvoiceH
       handoverId: handover.id,
       kind: "document",
       refId: document.documentId,
+      projectId,
       label: invoicePdfTitle(loaded.invoice.number, loaded.invoice.id),
       detail: "PDF · invoice",
       checksum: document.checksum,

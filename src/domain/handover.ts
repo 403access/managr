@@ -1,12 +1,9 @@
 /**
- * A handover moves a project and the artifacts around it to another party.
- *
- * The desk has no sign-in, so the package is the security boundary: the
- * manifest is a summary only, secrets travel inside the encrypted payload, and
- * the passphrase is never stored. `draft` is editable; `sealed` is immutable
- * evidence. An accepted handover is the end of the chain.
+ * A handover is a live collaboration workspace for one customer. It stays
+ * editable; the customer portal reads the latest state. A package export is a
+ * point-in-time copy, not the source of truth.
  */
-export const HANDOVER_STATUSES = ["draft", "sealed", "delivered", "accepted", "revoked"] as const;
+export const HANDOVER_STATUSES = ["active", "paused", "completed", "archived"] as const;
 
 export type HandoverStatus = (typeof HANDOVER_STATUSES)[number];
 
@@ -36,6 +33,22 @@ export type HandoverManifest = {
   documentBytes: number;
 };
 
+export type HandoverProjectSnapshot = {
+  name: string;
+  customer: string;
+  status: string;
+  startedOn: string;
+  endedOn: string | null;
+  notes: string;
+};
+
+export type HandoverUpdateSnapshot = {
+  at: string;
+  title: string;
+  body: string;
+  projectName: string;
+};
+
 export type HandoverTaskSnapshot = {
   title: string;
   notes: string;
@@ -45,6 +58,7 @@ export type HandoverTaskSnapshot = {
   deliverable: boolean;
   dueDate: string | null;
   completedAt: string | null;
+  projectName?: string;
 };
 
 export type HandoverInvoiceLineSnapshot = {
@@ -82,6 +96,8 @@ export type HandoverDocumentSnapshot = {
   generated?: boolean;
   /** The stored document row, when the PDF already exists in the desk. */
   sourceDocumentId?: number;
+  /** The project this document belongs to; absent means the overall collaboration. */
+  projectName?: string;
 };
 
 export type HandoverCredentialSnapshot = {
@@ -119,6 +135,9 @@ export type HandoverPayload = {
     projectStatus: string;
   };
   summary: HandoverManifest;
+  /** Optional for packages made by the single-project version. */
+  projects?: HandoverProjectSnapshot[];
+  updates?: HandoverUpdateSnapshot[];
   tasks: HandoverTaskSnapshot[];
   invoices: HandoverInvoiceSnapshot[];
   documents: HandoverDocumentSnapshot[];
@@ -159,11 +178,10 @@ export function passphraseProblem(passphrase: string): string | null {
 }
 
 const TRANSITIONS: Record<HandoverStatus, HandoverStatus[]> = {
-  draft: ["sealed", "revoked"],
-  sealed: ["delivered", "accepted", "revoked"],
-  delivered: ["accepted", "revoked"],
-  accepted: [],
-  revoked: [],
+  active: ["paused", "completed", "archived"],
+  paused: ["active", "completed", "archived"],
+  completed: ["active", "archived"],
+  archived: ["active"],
 };
 
 export function nextHandoverStatuses(status: HandoverStatus): HandoverStatus[] {
@@ -182,7 +200,7 @@ export function handoverTransitionProblem(from: HandoverStatus, to: HandoverStat
 }
 
 export function isHandoverEditable(status: HandoverStatus): boolean {
-  return status === "draft";
+  return status !== "archived";
 }
 
 export function emptyHandoverCounts(): HandoverCounts {

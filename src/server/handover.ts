@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { customers, documents, handoverEvents, handoverItems, handovers, projects, tasks, vaultEntries } from "@/db/schema";
+import { customers, documents, handoverEvents, handoverItems, handoverProjects, handoverUpdates, handovers, projects, tasks, vaultEntries } from "@/db/schema";
 import { handoversDir } from "@/db/paths";
 import { PROJECT_STATUSES } from "@/domain/projects";
 import {
@@ -21,10 +21,12 @@ import {
   type HandoverNoteSnapshot,
   type HandoverManifest,
   type HandoverPayload,
+  type HandoverProjectSnapshot,
   type HandoverTaskSnapshot,
+  type HandoverUpdateSnapshot,
 } from "@/domain/handover";
 import { credentialHint } from "@/domain/vault";
-import { loadCompany, loadHandover, loadInvoice, listHandoverItems } from "./queries";
+import { loadCompany, loadHandover, loadInvoice, listHandoverItems, listHandoverProjects, listHandoverUpdates } from "./queries";
 import { decryptLocal, encryptLocal, envelopeFromFile, openEnvelope, sealEnvelope, sha256Hex } from "./crypto";
 import { removeUpload, saveBytes, storedFilePath } from "./files";
 import { ensureInvoiceDocument } from "./invoice-handover";
@@ -81,6 +83,8 @@ function addEvent(
 
 export type HandoverScope = {
   labels: string[];
+  projects: HandoverProjectSnapshot[];
+  updates: HandoverUpdateSnapshot[];
   tasks: HandoverTaskSnapshot[];
   invoices: HandoverInvoiceSnapshot[];
   documents: HandoverDocumentSnapshot[];
@@ -104,6 +108,8 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
     items.filter((item) => item.kind === "document" && item.refId !== null).map((item) => item.refId!),
   );
   const db = getDb();
+  const projectRows = listHandoverProjects(handoverId);
+  const projectNames = new Map(projectRows.map((project) => [project.id, project.name]));
   const labels: string[] = [];
   const taskRows: HandoverTaskSnapshot[] = [];
   const invoiceRows: HandoverInvoiceSnapshot[] = [];
@@ -129,6 +135,7 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
         deliverable: row.deliverable,
         dueDate: row.dueDate,
         completedAt: row.completedAt,
+        projectName: item.projectId === null ? undefined : projectNames.get(item.projectId),
       });
       labels.push(`${row.deliverable ? "Deliverable" : "Task"}: ${row.title}`);
       continue;
@@ -211,6 +218,7 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
         sha256: checksum,
         dataBase64: bytes.toString("base64"),
         sizeBytes: bytes.length,
+        projectName: item.projectId === null ? undefined : projectNames.get(item.projectId),
       });
       documentBytes += bytes.length;
       labels.push(`Document: ${row.title}`);
@@ -238,6 +246,17 @@ export async function collectHandoverScope(handoverId: number): Promise<Handover
 
   return {
     labels,
+    projects: projectRows.map((project) => ({
+      name: project.name,
+      customer: project.customerName ?? "",
+      status: project.status,
+      startedOn: project.startedOn,
+      endedOn: project.endedOn,
+      notes: project.notes,
+    })),
+    updates: listHandoverUpdates(handoverId)
+      .filter((update) => update.visible)
+      .map((update) => ({ at: update.at, title: update.title, body: update.body, projectName: update.projectName ?? "" })),
     tasks: taskRows,
     invoices: invoiceRows,
     documents: documentRows,
@@ -270,14 +289,14 @@ export async function buildHandoverPayload(handoverId: number): Promise<Handover
   const company = loadCompany();
   if (handover.companyId !== company.id) throw new Error("Handover not found.");
   const db = getDb();
-  const project = handover.projectId === null ? null : db.select().from(projects).where(eq(projects.id, handover.projectId)).get();
-  const customer = project?.customerId == null
-    ? null
-    : db.select().from(customers).where(eq(customers.id, project.customerId)).get();
   const scope = await collectHandoverScope(handoverId);
-  const customerName = customer?.name ?? "";
+  const firstProject = scope.projects[0] ?? null;
+  const customer = handover.customerId == null
+    ? null
+    : db.select().from(customers).where(eq(customers.id, handover.customerId)).get();
+  const customerName = customer?.name ?? firstProject?.customer ?? "";
   const summary = handoverManifest({
-    project: project?.name ?? handover.title,
+    project: firstProject?.name ?? handover.title,
     counts: scope.counts,
     labels: scope.labels,
     documentBytes: scope.documentBytes,
@@ -296,14 +315,16 @@ export async function buildHandoverPayload(handoverId: number): Promise<Handover
     source: {
       companyName: company.legalName,
       companyLegalForm: company.legalForm,
-      projectName: project?.name ?? "",
+      projectName: firstProject?.name ?? "",
       projectCustomer: customerName,
-      projectNotes: project?.notes ?? "",
-      projectStartedOn: project?.startedOn ?? handover.createdAt.slice(0, 10),
-      projectEndedOn: project?.endedOn ?? null,
-      projectStatus: project?.status ?? "active",
+      projectNotes: firstProject?.notes ?? "",
+      projectStartedOn: firstProject?.startedOn ?? handover.createdAt.slice(0, 10),
+      projectEndedOn: firstProject?.endedOn ?? null,
+      projectStatus: firstProject?.status ?? "active",
     },
     summary,
+    projects: scope.projects,
+    updates: scope.updates,
     tasks: scope.tasks,
     invoices: scope.invoices,
     documents: scope.documents,
@@ -313,7 +334,7 @@ export async function buildHandoverPayload(handoverId: number): Promise<Handover
 }
 
 export type SealedHandover = {
-  status: "sealed";
+  status: "snapshot";
   fileName: string;
   dossierName: string;
   sha256: string;
@@ -321,16 +342,15 @@ export type SealedHandover = {
   counts: ReturnType<typeof handoverCounts>;
 };
 
-/** Encrypts the snapshot with the passphrase and records the immutable package. */
+/** Encrypts a point-in-time snapshot. The live collaboration stays editable. */
 export async function sealHandover(handoverId: number, passphrase: string): Promise<SealedHandover> {
   const handover = loadHandover(handoverId);
   if (!handover) throw new Error("Handover not found.");
-  if (handover.status !== "draft") throw new Error("Only a draft handover can be sealed.");
   const problem = passphraseProblem(passphrase);
   if (problem) throw new Error(problem);
   const payload = await buildHandoverPayload(handoverId);
   if (payload.tasks.length + payload.invoices.length + payload.documents.length + payload.credentials.length + payload.notes.length === 0) {
-    throw new Error("Choose at least one task, invoice, document, credential, or note before sealing.");
+    throw new Error("The collaboration has nothing to export yet.");
   }
   const json = JSON.stringify(payload);
   if (Buffer.byteLength(json, "utf8") > MAX_PAYLOAD_BYTES) throw new Error("The handover is larger than 64 MB. Split it into smaller handovers.");
@@ -346,9 +366,9 @@ export async function sealHandover(handoverId: number, passphrase: string): Prom
   getDb()
     .update(handovers)
     .set({
-      status: "sealed",
       sealedAt: now,
       updatedAt: now,
+      revision: handover.revision + 1,
       packageFileName: fileName,
       packageHtmlName: dossierName,
       packageSha256: hash,
@@ -372,6 +392,7 @@ export async function sealHandover(handoverId: number, passphrase: string): Prom
         handoverId,
         kind: "document",
         refId: document.sourceDocumentId ?? null,
+        projectId: null,
         label: document.title,
         detail: "PDF · generated",
         checksum: document.sha256,
@@ -381,8 +402,8 @@ export async function sealHandover(handoverId: number, passphrase: string): Prom
       }).run();
     });
   }
-  addEvent(handoverId, "sealed", "draft", "sealed", { counts: payload.summary.counts, sizeBytes: bytes.length }, hash);
-  return { status: "sealed", fileName, dossierName, sha256: hash, sizeBytes: bytes.length, counts: payload.summary.counts };
+  addEvent(handoverId, "snapshot", handover.status, handover.status, { counts: payload.summary.counts, sizeBytes: bytes.length }, hash);
+  return { status: "snapshot", fileName, dossierName, sha256: hash, sizeBytes: bytes.length, counts: payload.summary.counts };
 }
 
 export function readSealedPackage(
@@ -450,6 +471,9 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
   const sourceCustomer = clean(payload.source.projectCustomer, 200);
   const sourceNotes = clean(payload.source.projectNotes, 20_000);
   const projectName = (sourceProjectName || clean(payload.handover.title, 200)).trim() || "Handover";
+  const existingCustomer = sourceCustomer
+    ? db.select().from(customers).where(and(eq(customers.companyId, company.id), eq(customers.name, sourceCustomer))).get()
+    : null;
   const startedOn = /^\d{4}-\d{2}-\d{2}$/.test(payload.source.projectStartedOn) ? payload.source.projectStartedOn : new Date().toISOString().slice(0, 10);
   const endedOn = payload.source.projectEndedOn && /^\d{4}-\d{2}-\d{2}$/.test(payload.source.projectEndedOn) ? payload.source.projectEndedOn : null;
   const rawSummary: unknown = payload.summary;
@@ -527,11 +551,13 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           .values({
             companyId: company.id,
             projectId,
+            customerId: existingCustomer?.id ?? null,
             title: clean(payload.handover.title, 200) || projectName,
             recipient: clean(payload.handover.recipient, 200),
             recipientEmail: clean(payload.handover.recipientEmail, 200),
             note: clean(payload.handover.note, 20_000),
-            status: "accepted",
+            status: "active",
+            origin: "import",
             expiresOn: typeof payload.handover.expiresOn === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.handover.expiresOn) ? payload.handover.expiresOn : null,
             packageFileName: "",
             packageHtmlName: "",
@@ -549,10 +575,12 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
       );
 
       let order = 0;
+      tx.insert(handoverProjects).values({ handoverId, projectId, sortOrder: 0 }).run();
       tx.insert(handoverItems).values({
         handoverId,
         kind: "project",
         refId: projectId,
+        projectId,
         label: projectName,
         detail: sourceCustomer,
         included: true,
@@ -567,6 +595,7 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           handoverId,
           kind: "task",
           refId: taskId,
+          projectId,
           label: clean(task.title, 500) || "Task",
           detail: task.deliverable ? "deliverable" : allowed(task.status, TASK_STATUSES, "open"),
           included: true,
@@ -580,6 +609,7 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           handoverId,
           kind: "invoice",
           refId: null,
+          projectId: null,
           label: clean(invoice.number, 100) || "Invoice",
           detail: clean(invoice.customerName, 200),
           payloadJson: JSON.stringify(invoice),
@@ -610,6 +640,7 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           handoverId,
           kind: "document",
           refId: documentId,
+          projectId: document.projectName === projectName ? projectId : null,
           label: clean(document.title, 200) || saved.fileName,
           detail: `${Math.ceil(saved.sizeBytes / 1024)} KB`,
           checksum: document.sha256,
@@ -644,10 +675,24 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           handoverId,
           kind: "credential",
           refId: credentialId,
+          projectId: null,
           label: clean(credential.label, 120) || "Credential",
           detail: clean(credential.username, 500),
           included: true,
           sortOrder: order++,
+          createdAt: now,
+        }).run();
+      }
+
+      for (const update of payload.updates ?? []) {
+        tx.insert(handoverUpdates).values({
+          handoverId,
+          projectId: update.projectName === projectName ? projectId : null,
+          at: clean(update.at, 40) || now,
+          type: "note",
+          title: clean(update.title, 200) || "Update",
+          body: clean(update.body, 20_000),
+          visible: true,
           createdAt: now,
         }).run();
       }
@@ -657,6 +702,7 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
           handoverId,
           kind: "note",
           refId: null,
+          projectId: null,
           label: clean(note.title, 200) || "Note",
           body: clean(note.body, 100_000),
           included: true,
@@ -671,7 +717,7 @@ export function importHandoverPackage(text: string, passphrase: string): ImportR
         type: "imported",
         actor: "desk",
         fromStatus: "",
-        toStatus: "accepted",
+        toStatus: "active",
         detailJson: JSON.stringify({ counts: safeSummary.counts, source: sourceCompany }),
         payloadHash: sha256Hex(text),
       }).run();

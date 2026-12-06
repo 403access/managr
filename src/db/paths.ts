@@ -13,6 +13,11 @@ export function vaultKeyPath(): string {
   return path.join(process.cwd(), "data", ".vault-key");
 }
 
+/** The key that signs customer-portal cookies. */
+export function shareKeyPath(): string {
+  return path.join(process.cwd(), "data", ".share-key");
+}
+
 /** Sealed handover packages, written only after a passphrase encrypts them. */
 export function handoversDir(): string {
   return path.join(process.cwd(), "data", "handovers");

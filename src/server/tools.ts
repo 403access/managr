@@ -574,9 +574,24 @@ export const tools: DeskTool[] = [
   }),
   tool({
     name: "read_handover",
-    description: "One handover with its scope, masked credentials, imported invoice evidence, and append-only history. It cannot be sealed or imported through a tool because both need the passphrase.",
+    description: "One collaboration with its projects, documents, tasks, updates, masked credentials, and history. The customer link token and passphrase are never returned.",
     input: { handoverId: z.number().int().positive().describe("The id from read_handovers.") },
-    run: (input) => handoverView(input.handoverId) ?? { error: "Handover not found." },
+    run: (input) => {
+      const view = handoverView(input.handoverId);
+      if (!view) return { error: "Handover not found." };
+      const { sharePath, ...handover } = view.handover;
+      return {
+        ...view,
+        handover,
+        share: {
+          enabled: view.share.enabled,
+          expiresAt: view.share.expiresAt,
+          lastViewedAt: view.share.lastViewedAt,
+          viewCount: view.share.viewCount,
+          hasPassphrase: view.share.hasPassphrase,
+        },
+      };
+    },
   }),
   tool({
     name: "read_legal",

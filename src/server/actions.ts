@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { getDb } from "@/db/client";
@@ -19,6 +19,8 @@ import {
   founderHealth,
   handoverEvents,
   handoverItems,
+  handoverProjects,
+  handoverUpdates,
   handovers,
   invoiceLines,
   invoiceTemplates,
@@ -47,6 +49,7 @@ import {
   handoverTransitionProblem,
   isHandoverEditable,
   isHandoverStatus,
+  passphraseProblem,
   type HandoverStatus,
 } from "@/domain/handover";
 import { credentialHint, credentialProblem, credentialUrlProblem } from "@/domain/vault";
@@ -106,6 +109,7 @@ import { accountBalances, listSalaryPeriods, listShareholderLoans, loadCompany, 
 import { decryptLocal, encryptLocal } from "./crypto";
 import { importHandoverPackage, sealHandover as sealHandoverPackage } from "./handover";
 import { ensureInvoiceHandover } from "./invoice-handover";
+import { createShareToken, hashPassphrase } from "./share";
 import {
   calculateTaxFiling as calculateFiling,
   checkTaxFiling as checkFiling,
@@ -2423,9 +2427,9 @@ function handoverRow(id: number) {
   return handover;
 }
 
-function requireDraftHandover(id: number) {
+function requireEditableHandover(id: number) {
   const handover = handoverRow(id);
-  if (!isHandoverEditable(handover.status as HandoverStatus)) throw new Error("A sealed handover can no longer be edited.");
+  if (!isHandoverEditable(handover.status as HandoverStatus)) throw new Error("An archived handover is read-only.");
   return handover;
 }
 
@@ -2450,92 +2454,61 @@ function recordHandoverEvent(
     .run();
 }
 
+function bumpHandover(handoverId: number, now: string): void {
+  getDb()
+    .update(handovers)
+    .set({ updatedAt: now, revision: sql`${handovers.revision} + 1` })
+    .where(eq(handovers.id, handoverId))
+    .run();
+}
+
 export async function saveHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
   try {
     const company = requireCompany();
     const db = getDb();
     const id = optionalId(formData);
     const title = text(formData, "title");
-    if (!title) throw new Error("The handover needs a title.");
-    const projectId = optionalId(formData, "projectId");
-    const project = projectId === null
+    if (!title) throw new Error("The collaboration needs a title.");
+    const customerId = optionalId(formData, "customerId");
+    const customer = customerId === null
       ? null
-      : db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get();
-    if (projectId !== null && !project) throw new Error("Project not found.");
-    const expiresRaw = text(formData, "expiresOn");
-    const expiresOn = expiresRaw ? requireDate(expiresRaw, "The handover expiry") : null;
+      : db.select().from(customers).where(and(eq(customers.id, customerId), eq(customers.companyId, company.id))).get();
+    if (customerId !== null && !customer) throw new Error("Customer not found.");
     const now = new Date().toISOString();
     const values = {
-      projectId,
       title,
-      recipient: text(formData, "recipient"),
-      recipientEmail: text(formData, "recipientEmail"),
+      customerId,
+      recipient: customer?.name ?? text(formData, "recipient"),
+      recipientEmail: customer?.email ?? text(formData, "recipientEmail"),
       note: text(formData, "note"),
-      expiresOn,
       updatedAt: now,
     };
     if (id) {
-      const existing = requireDraftHandover(id);
+      const existing = requireEditableHandover(id);
       if (existing.companyId !== company.id) throw new Error("Handover not found.");
-      db.update(handovers).set({ ...values, customerId: project?.customerId ?? existing.customerId }).where(eq(handovers.id, id)).run();
+      db.update(handovers)
+        .set({ ...values, revision: sql`${handovers.revision} + 1` })
+        .where(eq(handovers.id, id))
+        .run();
       recordHandoverEvent(id, "updated", existing.status, existing.status);
-      return saved("Handover saved.");
+      return saved("Collaboration saved.");
     }
     const handoverId = Number(
-      db.insert(handovers).values({ companyId: company.id, status: "draft", origin: "manual", customerId: project?.customerId ?? null, createdAt: now, ...values }).run().lastInsertRowid,
-    );
-    if (project) {
-      db.insert(handoverItems).values({
-        handoverId,
-        kind: "project",
-        refId: project.id,
-        label: project.name,
-        detail: "Project",
-        included: true,
-        sortOrder: 0,
+      db.insert(handovers).values({
+        companyId: company.id,
+        customerId,
+        title,
+        recipient: customer?.name ?? text(formData, "recipient"),
+        recipientEmail: customer?.email ?? text(formData, "recipientEmail"),
+        note: text(formData, "note"),
+        status: "active",
+        origin: "manual",
         createdAt: now,
-      }).run();
-      const projectTasks = db
-        .select()
-        .from(tasks)
-        .where(and(eq(tasks.companyId, company.id), eq(tasks.projectId, project.id), isNull(tasks.deletedAt)))
-        .all();
-      projectTasks.forEach((task, index) => {
-        db.insert(handoverItems).values({
-          handoverId,
-          kind: "task",
-          refId: task.id,
-          label: task.title,
-          detail: task.deliverable ? "deliverable" : task.status,
-          included: true,
-          sortOrder: index + 1,
-          createdAt: now,
-        }).run();
-      });
-      // Generated invoices are documents. Include the customer's invoices by
-      // default; a partial handover can still uncheck one.
-      if (project.customerId !== null) {
-        const projectInvoices = db
-          .select()
-          .from(invoices)
-          .where(and(eq(invoices.companyId, company.id), eq(invoices.customerId, project.customerId), isNull(invoices.deletedAt)))
-          .all();
-        projectInvoices.forEach((invoice, index) => {
-          db.insert(handoverItems).values({
-            handoverId,
-            kind: "invoice",
-            refId: invoice.id,
-            label: invoice.number ?? `#${invoice.id}`,
-            detail: invoice.status,
-            included: true,
-            sortOrder: projectTasks.length + 1 + index,
-            createdAt: now,
-          }).run();
-        });
-      }
-    }
-    recordHandoverEvent(handoverId, "created", "", "draft", { projectId });
-    return saved("Handover created. Choose its scope next.");
+        updatedAt: now,
+      }).run().lastInsertRowid,
+    );
+    recordHandoverEvent(handoverId, "created", "", "active", { customerId });
+    return saved("Collaboration created. Add projects and documents next.");
   } catch (error) {
     return failed(error);
   }
@@ -2544,11 +2517,10 @@ export async function saveHandover(_state: ActionState, formData: FormData): Pro
 export async function deleteHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
   try {
     const id = requiredId(formData);
-    const handover = requireDraftHandover(id);
-    // A draft has no package yet; removing it removes its items and history.
-    // A sealed handover is evidence and cannot be deleted, only revoked.
-    getDb().delete(handovers).where(eq(handovers.id, handover.id)).run();
-    return saved("Handover removed.");
+    const handover = handoverRow(id);
+    if (handover.companyId !== requireCompany().id) throw new Error("Handover not found.");
+    getDb().delete(handovers).where(eq(handovers.id, id)).run();
+    return saved("Collaboration removed.");
   } catch (error) {
     return failed(error);
   }
@@ -2559,21 +2531,33 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
     const company = requireCompany();
     const db = getDb();
     const id = requiredId(formData);
-    const handover = requireDraftHandover(id);
+    const handover = requireEditableHandover(id);
     if (handover.companyId !== company.id) throw new Error("Handover not found.");
-    const projectId = handover.projectId;
-    const selectedTasks = selectedIds(formData, "task");
+    const selectedProjectIds = selectedIds(formData, "project");
     const selectedInvoices = selectedIds(formData, "invoice");
     const selectedDocuments = selectedIds(formData, "document");
     const selectedCredentials = selectedIds(formData, "credential");
 
-    const taskRows = selectedTasks.map((taskId) =>
-      db.select().from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.companyId, company.id), isNull(tasks.deletedAt))).get(),
+    const projectRows = selectedProjectIds.map((projectId) =>
+      db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get(),
     );
-    for (const row of taskRows) {
-      if (!row) throw new Error("A selected task was not found.");
-      if (projectId !== null && row.projectId !== projectId) throw new Error("A selected task belongs to another project.");
+    for (const row of projectRows) if (!row) throw new Error("A selected project was not found.");
+    const selectedProjectSet = new Set(selectedProjectIds);
+
+    const placements = new Map<number, number | null>();
+    for (const documentId of selectedDocuments) {
+      const raw = text(formData, `placement:${documentId}`);
+      if (!raw) {
+        placements.set(documentId, null);
+        continue;
+      }
+      const projectId = Number(raw);
+      if (!Number.isInteger(projectId) || !selectedProjectSet.has(projectId)) {
+        throw new Error("A document placement belongs to an unselected project.");
+      }
+      placements.set(documentId, projectId);
     }
+
     const invoiceRows = selectedInvoices.map((invoiceId) =>
       db
         .select({ invoice: invoices, customerName: customers.name })
@@ -2590,45 +2574,52 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
     const credentialRows = selectedCredentials.map((credentialId) =>
       db.select().from(vaultEntries).where(and(eq(vaultEntries.id, credentialId), eq(vaultEntries.companyId, company.id), isNull(vaultEntries.deletedAt))).get(),
     );
-    for (const row of credentialRows) {
-      if (!row) throw new Error("A selected credential was not found.");
-      if (projectId !== null && row.projectId !== projectId) throw new Error("A selected credential belongs to another project.");
-    }
+    for (const row of credentialRows) if (!row) throw new Error("A selected credential was not found.");
 
-    const project = projectId === null
-      ? null
-      : db.select().from(projects).where(and(eq(projects.id, projectId), eq(projects.companyId, company.id), isNull(projects.deletedAt))).get();
     const now = new Date().toISOString();
-    const includeProject = checked(formData, "includeProject") && project;
     db.transaction((tx) => {
+      tx.delete(handoverProjects).where(eq(handoverProjects.handoverId, id)).run();
+      selectedProjectIds.forEach((projectId, index) => {
+        tx.insert(handoverProjects).values({ handoverId: id, projectId, sortOrder: index }).run();
+      });
       tx.delete(handoverItems)
         .where(and(eq(handoverItems.handoverId, id), inArray(handoverItems.kind, ["project", "task", "invoice", "document", "credential"])))
         .run();
       let order = 0;
-      if (includeProject && project) {
+      projectRows.forEach((row) => {
+        if (!row) return;
         tx.insert(handoverItems).values({
           handoverId: id,
           kind: "project",
-          refId: project.id,
-          label: project.name,
+          refId: row.id,
+          projectId: row.id,
+          label: row.name,
           detail: "Project",
           included: true,
           sortOrder: order++,
           createdAt: now,
         }).run();
-      }
-      taskRows.forEach((row) => {
-        if (!row) return;
-        tx.insert(handoverItems).values({
-          handoverId: id,
-          kind: "task",
-          refId: row.id,
-          label: row.title,
-          detail: row.deliverable ? "deliverable" : row.status,
-          included: true,
-          sortOrder: order++,
-          createdAt: now,
-        }).run();
+      });
+      projectRows.forEach((project) => {
+        if (!project) return;
+        const projectTasks = tx
+          .select()
+          .from(tasks)
+          .where(and(eq(tasks.companyId, company.id), eq(tasks.projectId, project.id), isNull(tasks.deletedAt)))
+          .all();
+        projectTasks.forEach((task) => {
+          tx.insert(handoverItems).values({
+            handoverId: id,
+            kind: "task",
+            refId: task.id,
+            projectId: project.id,
+            label: task.title,
+            detail: task.deliverable ? "deliverable" : task.status,
+            included: true,
+            sortOrder: order++,
+            createdAt: now,
+          }).run();
+        });
       });
       invoiceRows.forEach((row) => {
         if (!row) return;
@@ -2636,6 +2627,7 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
           handoverId: id,
           kind: "invoice",
           refId: row.invoice.id,
+          projectId: null,
           label: row.invoice.number ?? `#${row.invoice.id}`,
           detail: row.customerName,
           included: true,
@@ -2649,6 +2641,7 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
           handoverId: id,
           kind: "document",
           refId: row.id,
+          projectId: placements.get(row.id) ?? null,
           label: row.title,
           detail: `${Math.ceil(row.sizeBytes / 1024)} KB`,
           included: true,
@@ -2662,6 +2655,7 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
           handoverId: id,
           kind: "credential",
           refId: row.id,
+          projectId: null,
           label: row.label,
           detail: row.username,
           included: true,
@@ -2669,15 +2663,18 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
           createdAt: now,
         }).run();
       });
-      tx.update(handovers).set({ updatedAt: now }).where(eq(handovers.id, id)).run();
+      tx.update(handovers)
+        .set({ updatedAt: now, revision: sql`${handovers.revision} + 1` })
+        .where(eq(handovers.id, id))
+        .run();
     });
     recordHandoverEvent(id, "scope", handover.status, handover.status, {
-      tasks: taskRows.length,
+      projects: projectRows.length,
       invoices: invoiceRows.length,
       documents: documentRows.length,
       credentials: credentialRows.length,
     });
-    return saved("Handover scope saved.");
+    return saved("Collaboration scope saved.");
   } catch (error) {
     return failed(error);
   }
@@ -2686,7 +2683,7 @@ export async function saveHandoverScope(_state: ActionState, formData: FormData)
 export async function addHandoverNote(_state: ActionState, formData: FormData): Promise<ActionState> {
   try {
     const id = requiredId(formData);
-    const handover = requireDraftHandover(id);
+    const handover = requireEditableHandover(id);
     const title = text(formData, "title");
     const body = text(formData, "body");
     if (!title) throw new Error("The note needs a title.");
@@ -2702,14 +2699,60 @@ export async function addHandoverNote(_state: ActionState, formData: FormData): 
       handoverId: id,
       kind: "note",
       refId: null,
+      projectId: null,
       label: title,
       body: body.slice(0, 100_000),
       included: true,
       sortOrder: maxOrder + 1,
       createdAt: now,
     }).run();
+    bumpHandover(id, now);
     recordHandoverEvent(id, "note", handover.status, handover.status, { title });
     return saved("Note added.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function addHandoverUpdate(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const handover = requireEditableHandover(id);
+    const title = text(formData, "title");
+    const body = text(formData, "body");
+    if (!title) throw new Error("The update needs a title.");
+    const projectId = optionalId(formData, "projectId");
+    if (projectId !== null && !getDb().select().from(handoverProjects).where(and(eq(handoverProjects.handoverId, id), eq(handoverProjects.projectId, projectId))).get()) {
+      throw new Error("Project is not part of this collaboration.");
+    }
+    const now = new Date().toISOString();
+    getDb().insert(handoverUpdates).values({
+      handoverId: id,
+      projectId,
+      at: now,
+      type: "note",
+      title,
+      body: body.slice(0, 20_000),
+      visible: checked(formData, "visible"),
+      createdAt: now,
+    }).run();
+    bumpHandover(id, now);
+    recordHandoverEvent(id, "update", handover.status, handover.status, { title, projectId });
+    return saved("Update published.");
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function removeHandoverUpdate(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const handoverId = requiredId(formData, "handoverId");
+    const updateId = requiredId(formData);
+    const handover = requireEditableHandover(handoverId);
+    getDb().delete(handoverUpdates).where(and(eq(handoverUpdates.id, updateId), eq(handoverUpdates.handoverId, handoverId))).run();
+    bumpHandover(handoverId, new Date().toISOString());
+    recordHandoverEvent(handoverId, "update-removed", handover.status, handover.status, { updateId });
+    return saved("Update removed.");
   } catch (error) {
     return failed(error);
   }
@@ -2719,11 +2762,12 @@ export async function removeHandoverItem(_state: ActionState, formData: FormData
   try {
     const handoverId = requiredId(formData, "handoverId");
     const itemId = requiredId(formData);
-    const handover = requireDraftHandover(handoverId);
+    const handover = requireEditableHandover(handoverId);
     getDb()
       .delete(handoverItems)
       .where(and(eq(handoverItems.id, itemId), eq(handoverItems.handoverId, handoverId)))
       .run();
+    bumpHandover(handoverId, new Date().toISOString());
     recordHandoverEvent(handoverId, "item-removed", handover.status, handover.status, { itemId });
     return saved("Item removed.");
   } catch (error) {
@@ -2731,17 +2775,23 @@ export async function removeHandoverItem(_state: ActionState, formData: FormData
   }
 }
 
-export async function sealHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
+export async function exportHandoverSnapshot(_state: ActionState, formData: FormData): Promise<ActionState> {
   try {
     const id = requiredId(formData);
+    handoverRow(id);
     const passphrase = String(formData.get("passphrase") ?? "");
     const confirm = String(formData.get("passphraseConfirm") ?? "");
     if (passphrase !== confirm) throw new Error("The passphrases do not match.");
     const result = await sealHandoverPackage(id, passphrase);
-    return saved(`Handover sealed (${Math.ceil(result.sizeBytes / 1024)} KB). Keep the passphrase safe; it cannot be recovered.`);
+    return saved(`Snapshot exported (${Math.ceil(result.sizeBytes / 1024)} KB). The collaboration stays editable.`);
   } catch (error) {
     return failed(error);
   }
+}
+
+/** Kept for the existing import/export tests and old links. */
+export async function sealHandover(state: ActionState, formData: FormData): Promise<ActionState> {
+  return exportHandoverSnapshot(state, formData);
 }
 
 export async function moveHandover(_state: ActionState, formData: FormData): Promise<ActionState> {
@@ -2750,23 +2800,66 @@ export async function moveHandover(_state: ActionState, formData: FormData): Pro
     const handover = handoverRow(id);
     if (!isHandoverStatus(handover.status)) throw new Error("The handover status is invalid.");
     const target = oneOf(text(formData, "status"), HANDOVER_STATUSES, "Status");
-    if (target === "draft" || target === "sealed") throw new Error("Seal the handover with its passphrase first.");
-    if ((target === "delivered" || target === "accepted") && !handover.packageFileName) {
-      throw new Error("Seal the handover before it can be delivered.");
-    }
     const problem = handoverTransitionProblem(handover.status, target);
     if (problem) throw new Error(problem);
     const now = new Date().toISOString();
-    const values: { status: HandoverStatus; updatedAt: string; deliveredAt?: string; acceptedAt?: string; revokedAt?: string } = {
-      status: target,
-      updatedAt: now,
-    };
-    if (target === "delivered") values.deliveredAt = now;
-    if (target === "accepted") values.acceptedAt = now;
-    if (target === "revoked") values.revokedAt = now;
-    getDb().update(handovers).set(values).where(eq(handovers.id, id)).run();
+    getDb().update(handovers)
+      .set({ status: target, updatedAt: now, revision: sql`${handovers.revision} + 1` })
+      .where(eq(handovers.id, id))
+      .run();
     recordHandoverEvent(id, target, handover.status, target);
-    return saved(`Handover marked ${target}.`);
+    return saved(`Collaboration marked ${target}.`);
+  } catch (error) {
+    return failed(error);
+  }
+}
+
+export async function saveHandoverShare(_state: ActionState, formData: FormData): Promise<ActionState> {
+  try {
+    const id = requiredId(formData);
+    const handover = handoverRow(id);
+    if (handover.companyId !== requireCompany().id) throw new Error("Handover not found.");
+    const enabled = checked(formData, "shareEnabled");
+    const regenerate = checked(formData, "regenerateToken");
+    const removePassphrase = checked(formData, "removePassphrase");
+    const passphrase = String(formData.get("passphrase") ?? "");
+    const expiresRaw = text(formData, "shareExpiresAt");
+    const expiresAt = expiresRaw ? requireDate(expiresRaw, "The share expiry") : null;
+    if (passphrase) {
+      const problem = passphraseProblem(passphrase);
+      if (problem) throw new Error(problem);
+    }
+    const now = new Date().toISOString();
+    let token = handover.shareToken;
+    if (enabled && (!token || regenerate)) token = createShareToken();
+    let salt = handover.sharePassphraseSalt;
+    let hash = handover.sharePassphraseHash;
+    if (removePassphrase) {
+      salt = "";
+      hash = "";
+    } else if (passphrase) {
+      const hashed = hashPassphrase(passphrase);
+      salt = hashed.salt;
+      hash = hashed.hash;
+    }
+    getDb().update(handovers)
+      .set({
+        shareEnabled: enabled,
+        shareToken: token,
+        sharePassphraseSalt: salt,
+        sharePassphraseHash: hash,
+        shareExpiresAt: enabled ? expiresAt : null,
+        shareCreatedAt: handover.shareCreatedAt ?? (enabled ? now : null),
+        updatedAt: now,
+        revision: sql`${handovers.revision} + 1`,
+      })
+      .where(eq(handovers.id, id))
+      .run();
+    recordHandoverEvent(id, enabled ? "share-enabled" : "share-disabled", handover.status, handover.status, {
+      expiresAt,
+      passphrase: Boolean(hash),
+    });
+    return saved(enabled ? "Customer access saved." : "Customer access disabled.");
   } catch (error) {
     return failed(error);
   }

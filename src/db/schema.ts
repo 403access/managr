@@ -665,10 +665,20 @@ export const handovers = sqliteTable("handovers", {
   recipient: text("recipient").notNull().default(""),
   recipientEmail: text("recipient_email").notNull().default(""),
   note: text("note").notNull().default(""),
-  status: text("status").notNull().default("draft"),
+  /** active, paused, completed, or archived. */
+  status: text("status").notNull().default("active"),
   /** `manual` or `invoice` when the handover was opened by an issued invoice. */
   origin: text("origin").notNull().default("manual"),
   expiresOn: text("expires_on"),
+  shareToken: text("share_token"),
+  shareEnabled: integer("share_enabled", { mode: "boolean" }).notNull().default(false),
+  sharePassphraseSalt: text("share_passphrase_salt").notNull().default(""),
+  sharePassphraseHash: text("share_passphrase_hash").notNull().default(""),
+  shareExpiresAt: text("share_expires_at"),
+  shareCreatedAt: text("share_created_at"),
+  shareLastViewedAt: text("share_last_viewed_at"),
+  shareViewCount: integer("share_view_count").notNull().default(0),
+  revision: integer("revision").notNull().default(1),
   packageFileName: text("package_file_name").notNull().default(""),
   packageHtmlName: text("package_html_name").notNull().default(""),
   packageSha256: text("package_sha256").notNull().default(""),
@@ -693,6 +703,8 @@ export const handoverItems = sqliteTable("handover_items", {
   handoverId: integer("handover_id").notNull().references(() => handovers.id, { onDelete: "cascade" }),
   kind: text("kind").notNull(),
   refId: integer("ref_id"),
+  /** A document/task placement in one project; NULL is the overall collaboration. */
+  projectId: integer("project_id").references(() => projects.id, { onDelete: "set null" }),
   label: text("label").notNull(),
   detail: text("detail").notNull().default(""),
   body: text("body").notNull().default(""),
@@ -702,6 +714,29 @@ export const handoverItems = sqliteTable("handover_items", {
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: text("created_at").notNull(),
 }, (table) => [index("handover_items_handover_idx").on(table.handoverId, table.kind)]);
+
+export const handoverProjects = sqliteTable(
+  "handover_projects",
+  {
+    handoverId: integer("handover_id").notNull().references(() => handovers.id, { onDelete: "cascade" }),
+    projectId: integer("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    sortOrder: integer("sort_order").notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.handoverId, table.projectId] })],
+);
+
+/** The customer-facing activity feed and dashboard notes. */
+export const handoverUpdates = sqliteTable("handover_updates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  handoverId: integer("handover_id").notNull().references(() => handovers.id, { onDelete: "cascade" }),
+  projectId: integer("project_id").references(() => projects.id, { onDelete: "set null" }),
+  at: text("at").notNull(),
+  type: text("type").notNull().default("note"),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  visible: integer("visible", { mode: "boolean" }).notNull().default(true),
+  createdAt: text("created_at").notNull(),
+}, (table) => [index("handover_updates_handover_idx").on(table.handoverId, table.at)]);
 
 /** Append-only. A status change is never rewritten; the history is the evidence. */
 export const handoverEvents = sqliteTable("handover_events", {

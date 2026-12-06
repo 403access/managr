@@ -53,8 +53,12 @@ import {
   listDeadlines,
   listDirectorContracts,
   listDocuments,
+  listHandoverDocuments,
   listHandoverEvents,
   listHandoverItems,
+  listHandoverProjects,
+  listHandoverTasks,
+  listHandoverUpdates,
   listHandovers,
   listInvoices,
   listInvoiceTemplates,
@@ -78,6 +82,7 @@ import {
   timeEntryDates,
   loadCompany,
   loadHandover,
+  loadHandoverByToken,
   loadInvoice,
   loadPerson,
   loadShareholders,
@@ -95,6 +100,7 @@ import {
   parseFigures,
 } from "./tax-filings";
 import { parseViewQuery, viewIsReady, type ViewName } from "./view-request";
+import { shareExpired } from "./share";
 import { toXRechnungInput } from "./xrechnung";
 
 function sellerFrom(company: ReturnType<typeof loadCompany>) {
@@ -1371,19 +1377,28 @@ export function vaultView() {
   };
 }
 
+function handoverCountsFor(items: { kind: string; detail: string }[]) {
+  return handoverCounts(items.map((item) => ({ kind: item.kind, deliverable: item.detail === "deliverable" })));
+}
+
 export function handoversView() {
   const projects = listProjects();
+  const customers = listCustomers();
   return {
     today: todayIso(),
-    projects: projects.map((project) => ({ id: project.id, name: project.name, customerName: project.customerName })),
+    customers: customers.map((customer) => ({ id: customer.id, name: customer.name, email: customer.email })),
+    projects: projects.map((project) => ({ id: project.id, name: project.name, customerId: project.customerId, customerName: project.customerName })),
     handovers: listHandovers().map((handover) => {
       const items = listHandoverItems(handover.id);
-      const counts = handoverCounts(items.map((item) => ({ kind: item.kind, deliverable: item.detail === "deliverable" })));
+      const counts = handoverCountsFor(items);
+      const handoverProjectRows = listHandoverProjects(handover.id);
+      const updates = listHandoverUpdates(handover.id);
       return {
         ...handover,
-        counts,
+        counts: { ...counts, updates: updates.length },
         totalItems: handoverTotalItems(counts),
-        packageReady: Boolean(handover.packageFileName),
+        projectCount: handoverProjectRows.length,
+        updateCount: updates.length,
       };
     }),
   };
@@ -1409,46 +1424,61 @@ function parseManifest(manifestJson: string): unknown {
 export function handoverView(id: number) {
   const handover = loadHandover(id);
   if (!handover) return null;
+  const company = listCompanies().find((row) => row.id === handover.companyId) ?? loadCompany();
+  const customer = handover.customerId === null ? null : listCustomers(handover.companyId).find((row) => row.id === handover.customerId) ?? null;
   const items = listHandoverItems(id);
-  const counts = handoverCounts(items.map((item) => ({ kind: item.kind, deliverable: item.detail === "deliverable" })));
-  const project = handover.projectId === null ? null : listProjects().find((row) => row.id === handover.projectId) ?? null;
-  const allInvoices = listInvoices();
-  const invoices = project?.customerId == null ? allInvoices : allInvoices.filter((invoice) => invoice.customerId === project.customerId);
-  const credentials = listVaultEntries(project?.id ?? null);
+  const counts = handoverCountsFor(items);
+  const selectedProjects = listHandoverProjects(id);
+  const selectedProjectIds = new Set(selectedProjects.map((project) => project.id));
+  const allInvoices = listInvoices(handover.companyId);
+  const invoices = handover.customerId === null ? allInvoices : allInvoices.filter((invoice) => invoice.customerId === handover.customerId);
+  const credentials = listVaultEntries(null);
   const selected = {
-    tasks: new Set(items.filter((item) => item.kind === "task" && item.refId !== null).map((item) => item.refId)),
     invoices: new Set(items.filter((item) => item.kind === "invoice" && item.refId !== null).map((item) => item.refId)),
-    documents: new Set(items.filter((item) => item.kind === "document" && item.refId !== null).map((item) => item.refId)),
     credentials: new Set(items.filter((item) => item.kind === "credential" && item.refId !== null).map((item) => item.refId)),
   };
-  const status = isHandoverStatus(handover.status) ? handover.status : "draft";
+  const documentPlacement = new Map<number, number | null>();
+  for (const item of items) {
+    if (item.kind !== "document" || item.refId === null || documentPlacement.has(item.refId)) continue;
+    documentPlacement.set(item.refId, item.projectId);
+  }
+  const status = isHandoverStatus(handover.status) ? handover.status : "active";
+  const updates = listHandoverUpdates(id);
+  const { shareToken, sharePassphraseSalt, sharePassphraseHash, ...safeHandover } = handover;
   return {
     today: todayIso(),
     handover: {
-      ...handover,
+      ...safeHandover,
       status,
       manifest: parseManifest(handover.manifestJson),
       packageReady: Boolean(handover.packageFileName),
+      sharePath: shareToken ? `/portal/${shareToken}` : null,
     },
-    project,
-    counts,
+    company: { id: company.id, legalName: company.legalName },
+    customer,
+    customers: listCustomers(handover.companyId).map((row) => ({ id: row.id, name: row.name, email: row.email })),
+    counts: { ...counts, updates: updates.length },
     totalItems: handoverTotalItems(counts),
     canEdit: isHandoverEditable(status),
     nextStatuses: nextHandoverStatuses(status),
-    items: items.map((item) => ({
-      ...item,
-      invoice: item.kind === "invoice" && item.refId === null ? parseInvoiceSnapshot(item.payloadJson) : null,
+    projects: listProjects().map((project) => ({
+      id: project.id,
+      name: project.name,
+      customerId: project.customerId,
+      customerName: project.customerName,
+      status: project.status,
+      selected: selectedProjectIds.has(project.id),
     })),
-    tasks: listTasks()
-      .filter((task) => (project ? task.projectId === project.id : false))
-      .map((task) => ({
-        id: task.id,
-        title: task.title,
-        status: task.status,
-        deliverable: task.deliverable,
-        dueDate: task.dueDate,
-        selected: selected.tasks.has(task.id),
-      })),
+    selectedProjects,
+    documents: listDocuments().map((document) => ({
+      id: document.id,
+      title: document.title,
+      category: document.category,
+      sizeBytes: document.sizeBytes,
+      notes: document.notes,
+      placement: documentPlacement.has(document.id) ? documentPlacement.get(document.id)! : null,
+      selected: documentPlacement.has(document.id),
+    })),
     invoices: invoices.map((invoice) => ({
       id: invoice.id,
       number: invoice.number ?? `#${invoice.id}`,
@@ -1458,13 +1488,6 @@ export function handoverView(id: number) {
       status: invoice.displayStatus,
       selected: selected.invoices.has(invoice.id),
     })),
-    documents: listDocuments().map((document) => ({
-      id: document.id,
-      title: document.title,
-      category: document.category,
-      sizeBytes: document.sizeBytes,
-      selected: selected.documents.has(document.id),
-    })),
     credentials: credentials.map((credential) => ({
       id: credential.id,
       label: credential.label,
@@ -1472,7 +1495,85 @@ export function handoverView(id: number) {
       secretHint: credential.secretHint,
       selected: selected.credentials.has(credential.id),
     })),
+    tasks: listHandoverTasks(id),
+    updates,
     events: listHandoverEvents(id),
+    share: {
+      enabled: handover.shareEnabled,
+      token: handover.shareToken,
+      path: handover.shareToken ? `/portal/${handover.shareToken}` : null,
+      expiresAt: handover.shareExpiresAt,
+      lastViewedAt: handover.shareLastViewedAt,
+      viewCount: handover.shareViewCount,
+      hasPassphrase: Boolean(handover.sharePassphraseHash),
+    },
+    items: items.map((item) => ({
+      ...item,
+      invoice: item.kind === "invoice" && item.refId === null ? parseInvoiceSnapshot(item.payloadJson) : null,
+    })),
+  };
+}
+
+/** The customer-facing, read-only collaboration dashboard. */
+export function portalView(token: string) {
+  const handover = loadHandoverByToken(token);
+  if (!handover || shareExpired(handover)) return null;
+  const company = listCompanies().find((row) => row.id === handover.companyId);
+  if (!company) return null;
+  const customer = handover.customerId === null ? null : listCustomers(handover.companyId).find((row) => row.id === handover.customerId) ?? null;
+  const projects = listHandoverProjects(handover.id);
+  const documents = listHandoverDocuments(handover.id);
+  const tasks = listHandoverTasks(handover.id);
+  const updates = listHandoverUpdates(handover.id).filter((update) => update.visible);
+  const allInvoices = listInvoices(handover.companyId).filter((invoice) => handover.customerId === null || invoice.customerId === handover.customerId);
+  const invoiceItems = listHandoverItems(handover.id).filter((item) => item.kind === "invoice");
+  const selectedInvoiceIds = new Set(invoiceItems.filter((item) => item.refId !== null).map((item) => item.refId!));
+  const invoiceSnapshots = invoiceItems
+    .filter((item) => item.refId === null)
+    .map((item) => parseInvoiceSnapshot(item.payloadJson))
+    .filter((invoice): invoice is HandoverInvoiceSnapshot => invoice !== null);
+  const invoices = allInvoices.filter((invoice) => selectedInvoiceIds.has(invoice.id));
+  const overallDocuments = documents.filter((document) => document.projectId === null);
+  const projectCards = projects.map((project) => {
+    const projectTasks = tasks.filter((task) => task.projectId === project.id);
+    const projectDocuments = documents.filter((document) => document.projectId === project.id);
+    const projectUpdates = updates.filter((update) => update.projectId === project.id);
+    const done = projectTasks.filter((task) => task.status === "done").length;
+    return {
+      ...project,
+      tasks: projectTasks,
+      documents: projectDocuments,
+      updates: projectUpdates,
+      openTasks: projectTasks.length - done,
+      doneTasks: done,
+      deliverables: projectTasks.filter((task) => task.deliverable && task.status === "done").length,
+      progress: projectTasks.length === 0 ? 0 : Math.round((done / projectTasks.length) * 100),
+    };
+  });
+  const status = isHandoverStatus(handover.status) ? handover.status : "active";
+  const { shareToken, sharePassphraseSalt, sharePassphraseHash, ...safeHandover } = handover;
+  return {
+    today: todayIso(),
+    handover: { ...safeHandover, status },
+    company: { id: company.id, legalName: company.legalName, email: company.email, phone: company.phone, website: company.website },
+    customer,
+    projects: projectCards,
+    overallDocuments,
+    documents,
+    tasks,
+    updates,
+    invoices,
+    invoiceSnapshots,
+    stats: {
+      projects: projects.length,
+      openTasks: tasks.filter((task) => task.status !== "done").length,
+      doneTasks: tasks.filter((task) => task.status === "done").length,
+      deliverables: tasks.filter((task) => task.deliverable && task.status === "done").length,
+      documents: documents.length,
+      invoices: invoices.length + invoiceSnapshots.length,
+      updates: updates.length,
+    },
+    share: { token, expiresAt: handover.shareExpiresAt, lastViewedAt: handover.shareLastViewedAt },
   };
 }
 

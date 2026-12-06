@@ -13,31 +13,21 @@ import { Card, Empty, Field, LinkButton, PageHeader, Pill, SelectInput, TextArea
 
 type Handovers = ReturnType<typeof handoversView>;
 
-function NewHandoverFields({ projects, today }: { projects: Handovers["projects"]; today: string }) {
+function NewHandoverFields({ customers }: { customers: Handovers["customers"] }) {
   const { t } = useI18n();
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label={t("common.title")}>
         <TextInput name="title" required placeholder="Website Relaunch" />
       </Field>
-      <Field label={t("handovers.project")}>
-        <SelectInput name="projectId" defaultValue="">
-          <option value="">{t("handovers.noProject")}</option>
-          {projects.map((project) => (
-            <option key={project.id} value={project.id}>{project.name}</option>
+      <Field label={t("handover.customer")}>
+        <SelectInput name="customerId" defaultValue="">
+          <option value="">{t("handover.noCustomer")}</option>
+          {customers.map((customer) => (
+            <option key={customer.id} value={customer.id}>{customer.name}</option>
           ))}
         </SelectInput>
       </Field>
-      <Field label={t("handovers.recipient")}>
-        <TextInput name="recipient" autoComplete="off" />
-      </Field>
-      <Field label={t("handovers.recipientEmail")}>
-        <TextInput name="recipientEmail" type="email" autoComplete="off" />
-      </Field>
-      <Field label={t("handovers.expires")} hint={t("handovers.expiresHint")}>
-        <TextInput name="expiresOn" type="date" min={today} />
-      </Field>
-      <div />
       <div className="sm:col-span-2">
         <Field label={t("handovers.note")}>
           <TextArea name="note" compact />
@@ -62,7 +52,7 @@ export function HandoversScreen() {
                 <LinkButton href="/handovers/import" tone="quiet">{t("handovers.import")}</LinkButton>
                 <AddSheet label={t("handovers.new")} title={t("handovers.new")}>
                   <ActionForm action={saveHandover} resetOnSuccess>
-                    <NewHandoverFields projects={data.projects} today={data.today} />
+                    <NewHandoverFields customers={data.customers} />
                     <SubmitButton>{t("handovers.create")}</SubmitButton>
                   </ActionForm>
                 </AddSheet>
@@ -81,16 +71,16 @@ export function HandoversScreen() {
                         {handover.title}
                       </Link>
                       <p className="text-xs text-muted">
-                        {handover.projectName ?? t("handover.noProject")}
+                        {handover.customerName ?? t("handover.noCustomer")}
                         {handover.recipient ? ` · ${handover.recipient}` : ""}
-                        {handover.expiresOn ? ` · ${t("handover.expires")} ${formatDate(handover.expiresOn)}` : ""}
+                        {` · ${t("handovers.updated", { date: formatDate(handover.updatedAt.slice(0, 10)) })}`}
                       </p>
                       <p className="mt-1 text-xs text-muted">
-                        {t("handover.taskCount", { count: handover.counts.tasks })}
+                        {t("handover.projectCount", { count: handover.projectCount })}
+                        {` · ${t("handover.taskCount", { count: handover.counts.tasks })}`}
                         {` · ${t("handover.invoiceCount", { count: handover.counts.invoices })}`}
                         {` · ${t("handover.documentCount", { count: handover.counts.documents })}`}
-                        {` · ${t("handover.credentialCount", { count: handover.counts.credentials })}`}
-                        {` · ${t("handover.noteCount", { count: handover.counts.notes })}`}
+                        {` · ${t("handover.updateCount", { count: handover.counts.updates })}`}
                       </p>
                       {handover.origin === "invoice" ? (
                         <p className="mt-1 text-xs text-muted">{t("handovers.fromInvoice")}</p>
@@ -99,7 +89,7 @@ export function HandoversScreen() {
                     <div className="flex flex-col items-end gap-1">
                       <Pill tone={handover.status}>{label(handover.status)}</Pill>
                       <span className="text-xs text-muted">
-                        {handover.packageReady ? t("handovers.packageReady") : t("handovers.notSealed")}
+                        {handover.shareEnabled ? t("handovers.shareOn") : t("handovers.shareOff")}
                       </span>
                     </div>
                   </div>

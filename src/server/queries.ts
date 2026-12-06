@@ -19,6 +19,8 @@ import {
   founderHealth,
   handoverEvents,
   handoverItems,
+  handoverProjects,
+  handoverUpdates,
   handovers,
   invoiceLines,
   invoiceTemplates,
@@ -291,7 +293,7 @@ export function displayStatus(status: string, dueDate: string, today: string): s
   return status;
 }
 
-export function listInvoices() {
+export function listInvoices(companyId = loadCompany().id) {
   const db = getDb();
   const today = todayIso();
   const rows = db
@@ -306,7 +308,7 @@ export function listInvoices() {
     })
     .from(invoices)
     .innerJoin(customers, eq(customers.id, invoices.customerId))
-    .where(and(eq(invoices.companyId, loadCompany().id), isNull(invoices.deletedAt)))
+    .where(and(eq(invoices.companyId, companyId), isNull(invoices.deletedAt)))
     .orderBy(desc(invoices.issueDate), desc(invoices.id))
     .all();
   const lineRows = db.select().from(invoiceLines).all();
@@ -795,6 +797,11 @@ export function listHandovers() {
       customerId: handovers.customerId,
       customerName: customers.name,
       origin: handovers.origin,
+      shareEnabled: handovers.shareEnabled,
+      shareExpiresAt: handovers.shareExpiresAt,
+      shareLastViewedAt: handovers.shareLastViewedAt,
+      shareViewCount: handovers.shareViewCount,
+      revision: handovers.revision,
       title: handovers.title,
       recipient: handovers.recipient,
       recipientEmail: handovers.recipientEmail,
@@ -847,6 +854,110 @@ export function listHandoverEvents(handoverId: number) {
     .where(eq(handoverEvents.handoverId, handoverId))
     .orderBy(desc(handoverEvents.at), desc(handoverEvents.id))
     .all();
+}
+
+export function loadHandoverByToken(token: string) {
+  if (!/^[A-Za-z0-9_-]{20,}$/.test(token)) return undefined;
+  return getDb()
+    .select()
+    .from(handovers)
+    .where(and(eq(handovers.shareToken, token), eq(handovers.shareEnabled, true), isNull(handovers.deletedAt)))
+    .get();
+}
+
+export function listHandoverProjects(handoverId: number) {
+  return getDb()
+    .select({
+      id: projects.id,
+      customerId: projects.customerId,
+      customerName: customers.name,
+      name: projects.name,
+      status: projects.status,
+      startedOn: projects.startedOn,
+      endedOn: projects.endedOn,
+      notes: projects.notes,
+    })
+    .from(handoverProjects)
+    .innerJoin(projects, eq(projects.id, handoverProjects.projectId))
+    .leftJoin(customers, eq(customers.id, projects.customerId))
+    .where(and(eq(handoverProjects.handoverId, handoverId), isNull(projects.deletedAt)))
+    .orderBy(asc(handoverProjects.sortOrder), asc(projects.name))
+    .all();
+}
+
+export function listHandoverDocuments(handoverId: number) {
+  return getDb()
+    .select({
+      itemId: handoverItems.id,
+      projectId: handoverItems.projectId,
+      projectName: projects.name,
+      id: documents.id,
+      title: documents.title,
+      category: documents.category,
+      fileName: documents.fileName,
+      storedName: documents.storedName,
+      mimeType: documents.mimeType,
+      sizeBytes: documents.sizeBytes,
+      notes: documents.notes,
+      uploadedAt: documents.uploadedAt,
+    })
+    .from(handoverItems)
+    .innerJoin(documents, eq(documents.id, handoverItems.refId))
+    .leftJoin(projects, eq(projects.id, handoverItems.projectId))
+    .where(and(eq(handoverItems.handoverId, handoverId), eq(handoverItems.kind, "document"), isNull(documents.deletedAt)))
+    .orderBy(asc(handoverItems.projectId), asc(handoverItems.sortOrder))
+    .all();
+}
+
+export function listHandoverTasks(handoverId: number) {
+  return getDb()
+    .select({
+      itemId: handoverItems.id,
+      projectId: handoverItems.projectId,
+      projectName: projects.name,
+      id: tasks.id,
+      title: tasks.title,
+      notes: tasks.notes,
+      status: tasks.status,
+      area: tasks.area,
+      taskType: tasks.taskType,
+      deliverable: tasks.deliverable,
+      dueDate: tasks.dueDate,
+      completedAt: tasks.completedAt,
+    })
+    .from(handoverItems)
+    .innerJoin(tasks, eq(tasks.id, handoverItems.refId))
+    .leftJoin(projects, eq(projects.id, handoverItems.projectId))
+    .where(and(eq(handoverItems.handoverId, handoverId), eq(handoverItems.kind, "task"), isNull(tasks.deletedAt)))
+    .orderBy(asc(handoverItems.sortOrder), asc(tasks.title))
+    .all();
+}
+
+export function listHandoverUpdates(handoverId: number) {
+  return getDb()
+    .select({
+      id: handoverUpdates.id,
+      projectId: handoverUpdates.projectId,
+      projectName: projects.name,
+      at: handoverUpdates.at,
+      type: handoverUpdates.type,
+      title: handoverUpdates.title,
+      body: handoverUpdates.body,
+      visible: handoverUpdates.visible,
+    })
+    .from(handoverUpdates)
+    .leftJoin(projects, eq(projects.id, handoverUpdates.projectId))
+    .where(eq(handoverUpdates.handoverId, handoverId))
+    .orderBy(desc(handoverUpdates.at), desc(handoverUpdates.id))
+    .all();
+}
+
+export function touchHandoverShare(handoverId: number): void {
+  getDb()
+    .update(handovers)
+    .set({ shareLastViewedAt: new Date().toISOString(), shareViewCount: sql`${handovers.shareViewCount} + 1` })
+    .where(eq(handovers.id, handoverId))
+    .run();
 }
 
 export function listBankYears(companyId = loadCompany().id): number[] {
