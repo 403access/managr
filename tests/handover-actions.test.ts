@@ -280,6 +280,9 @@ describe("handover end to end", () => {
     expect(dossierText(handoverId)).not.toContain("staging-password-123");
     expect(dossierText(handoverId)).toContain('id="managr-package"');
     expect(dossierText(handoverId)).toContain("connect-src 'none'");
+    expect(dossierText(handoverId)).toContain('id="workspace"');
+    expect(dossierText(handoverId)).toContain('id="nav"');
+    expect(dossierText(handoverId)).toContain("frame-src blob:");
 
     await importOk(text);
     const accepted = getDb().select().from(handovers).where(eq(handovers.status, "accepted")).get()!;

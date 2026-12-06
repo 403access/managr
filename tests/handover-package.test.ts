@@ -65,8 +65,29 @@ describe("handover package encryption", () => {
     expect(html).toContain('id="managr-package"');
     expect(html).toContain("connect-src 'none'");
     expect(html).toContain("default-src 'none'");
+    expect(html).toContain("frame-src blob:");
+    expect(html).toContain('id="workspace"');
+    expect(html).toContain('id="nav"');
+    expect(html).toContain('id="view"');
+    expect(html).toContain('id="search"');
+    expect(html).toContain("createObjectURL");
     expect(html).not.toContain("hello");
     expect(openEnvelope(envelopeFromFile(html), passphrase)).toBe(payload);
+  });
+
+  it("ships a syntactically valid explorer script and no unresolved interpolation", () => {
+    const envelope = sealEnvelope(JSON.stringify({ hello: "explorer" }), passphrase);
+    const html = renderHandoverDossier(envelope);
+    expect(html).not.toContain("${");
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+    expect(scripts).toHaveLength(1);
+    expect(() => new Function(scripts[0])).not.toThrow();
+    expect(html).toContain('id="unlock-wrap"');
+    expect(html).toContain('id="sidebar"');
+    expect(html).toContain('id="main"');
+    expect(html).toContain('id="lock"');
+    expect(html).toContain("var statusMessage = document.getElementById('status')");
+    expect(html).not.toContain("var status = document.getElementById('status')");
   });
 
   it("refuses text that is not a package", () => {

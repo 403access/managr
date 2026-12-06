@@ -77,6 +77,7 @@ export type HandoverDocumentSnapshot = {
   notes: string;
   sha256: string;
   dataBase64: string;
+  sizeBytes?: number;
   /** A generated invoice PDF, added automatically for every included invoice. */
   generated?: boolean;
   /** The stored document row, when the PDF already exists in the desk. */
