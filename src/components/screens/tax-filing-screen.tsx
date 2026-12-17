@@ -22,6 +22,7 @@ import { TaxCheckList } from "@/components/tax-checks";
 import { useView, ViewGate } from "@/components/use-view";
 import { Tab, Tabs } from "@/components/tabs";
 import { Card, Check, Disclaimer, Empty, Field, Money, PageHeader, Pill, TextArea, TextInput } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 type Filing = NonNullable<ReturnType<typeof taxFilingView>>;
 
@@ -133,7 +134,7 @@ export function TaxFilingScreen({ id }: { id: number }) {
                           <a
                             key={format}
                             className="inline-flex min-h-11 items-center rounded-full border border-line bg-card px-4 text-sm"
-                            href={`/tax/${filing.id}/export?format=${format}`}
+                            href={withBasePath(`/tax/${filing.id}/export?format=${format}`)}
                           >
                             {format === "xml" ? t("tax.downloadXml") : format === "csv" ? t("tax.downloadCsv") : t("tax.downloadJson")}
                           </a>
@@ -197,7 +198,7 @@ export function TaxFilingScreen({ id }: { id: number }) {
                             </div>
                             {transmission.ticket ? <p className="mt-1 text-xs text-muted">{t("tax.ticket")}: {transmission.ticket}</p> : null}
                             {transmission.protocolName ? (
-                              <a className="mt-1 inline-block text-xs underline" href={`/tax/${filing.id}/protocol/${transmission.id}`}>
+                              <a className="mt-1 inline-block text-xs underline" href={withBasePath(`/tax/${filing.id}/protocol/${transmission.id}`)}>
                                 {transmission.protocolName}
                               </a>
                             ) : null}

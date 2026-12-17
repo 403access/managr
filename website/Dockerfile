@@ -8,5 +8,5 @@ RUN bun run build
 
 FROM nginx:1.28-alpine
 COPY website/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /src/website/build /usr/share/nginx/html/managr
+COPY --from=build /src/website/build /usr/share/nginx/html
 EXPOSE 3001

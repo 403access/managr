@@ -24,7 +24,7 @@ bun install
 bun run dev
 ```
 
-Beim ersten Start wird `data/managr.db` angelegt und die Beispielgesellschaft Atelier Nordlicht UG geladen. Öffne [http://localhost:3000](http://localhost:3000).
+Beim ersten Start wird `data/managr.db` angelegt und die Beispielgesellschaft Atelier Nordlicht UG geladen. Öffne [http://localhost:3000/app](http://localhost:3000/app).
 
 Die Oberfläche ist standardmäßig auf Deutsch, Englisch ist die zweite Sprache. Diese Notizen gibt es auf Englisch und Deutsch; die Sprache lässt sich in der Navigationsleiste wechseln.
 

@@ -13,6 +13,7 @@ import { useI18n } from "@/components/locale-provider";
 import { useView, ViewGate } from "@/components/use-view";
 import { Tab, Tabs } from "@/components/tabs";
 import { Card, Check, Disclaimer, Field, PageHeader, SelectInput, Stat, TextInput, textLinkClass } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 type Ledger = ReturnType<typeof ledgerView>;
 
@@ -102,7 +103,7 @@ export function LedgerScreen({ all }: { all: boolean }) {
           <Tab id="accounts" label={t("ledger.accounts")}>
           <p className="mb-3 text-sm">{data.equation === 0 ? t("ledger.balanced") : t("ledger.imbalance", { amount: formatEuro(data.equation) })}</p>
           <p className="mb-3">
-            {data.all ? <a className={textLinkClass} href="/ledger">{t("ledger.hideZero")}</a> : <a className={textLinkClass} href="/ledger?all=1#accounts">{t("ledger.showAll")}</a>}
+            {data.all ? <a className={textLinkClass} href={withBasePath("/ledger")}>{t("ledger.hideZero")}</a> : <a className={textLinkClass} href={withBasePath("/ledger?all=1#accounts")}>{t("ledger.showAll")}</a>}
           </p>
           <div className="min-w-0 overflow-x-auto">
             <table className="w-full min-w-[40rem] text-sm">

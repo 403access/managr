@@ -19,6 +19,7 @@ import {
   type StreamingState,
 } from "@/client/assistant-types";
 import { queryKeys, viewPath } from "@/client/query-keys";
+import { withBasePath } from "@/lib/base-path";
 import type { MessageKey } from "@/i18n";
 import { useAssistant } from "./assistant-provider";
 import { Combobox } from "./combobox";
@@ -1284,7 +1285,7 @@ function ProposalCard({ proposal, onSubmit }: { proposal: Proposal; onSubmit?: (
       return;
     }
     try {
-      const response = await fetch("/api/assistant/approve", {
+      const response = await fetch(withBasePath("/api/assistant/approve"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id: proposal.id, approved }),

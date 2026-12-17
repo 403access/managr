@@ -20,6 +20,7 @@ import { ActionForm, SubmitButton } from "@/components/action-form";
 import { useI18n } from "@/components/locale-provider";
 import { useView, ViewGate } from "@/components/use-view";
 import { buttonClass, Card, Check, Field, PageHeader, Pill, SelectInput, Stat, TextArea, TextInput } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 type Handover = NonNullable<ReturnType<typeof handoverView>>;
 
@@ -264,7 +265,7 @@ function UpdatesCard({ data }: { data: Handover }) {
 
 function AccessCard({ data }: { data: Handover }) {
   const { t } = useI18n();
-  const link = data.share.path;
+  const link = data.share.path ? withBasePath(data.share.path) : null;
   return (
     <Card>
       <h2 className="text-xl">{t("handover.access")}</h2>

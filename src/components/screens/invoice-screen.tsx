@@ -16,6 +16,7 @@ import { useI18n } from "@/components/locale-provider";
 import { useView, ViewGate } from "@/components/use-view";
 import { XRechnungCheck } from "@/components/xrechnung-check";
 import { buttonClass, Card, Disclaimer, Field, LinkButton, Money, PageHeader, Pill, TextInput } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 type Invoice = NonNullable<ReturnType<typeof invoiceView>>;
 
@@ -59,10 +60,10 @@ export function InvoiceScreen({ id }: { id: number }) {
                   <Pill tone={status}>{label(status)}</Pill>
                   {canDownloadEInvoice ? (
                     <>
-                      <a className={buttonClass("quiet")} href={`/invoices/${invoice.id}/xrechnung`} download>
+                      <a className={buttonClass("quiet")} href={withBasePath(`/invoices/${invoice.id}/xrechnung`)} download>
                         {t("invoices.downloadXrechnung")}
                       </a>
-                      <a className={buttonClass("quiet")} href={`/invoices/${invoice.id}/zugferd`} download>
+                      <a className={buttonClass("quiet")} href={withBasePath(`/invoices/${invoice.id}/zugferd`)} download>
                         {t("invoices.downloadZugferd")}
                       </a>
                     </>
@@ -135,10 +136,10 @@ export function InvoiceScreen({ id }: { id: number }) {
                       </ul>
                     ) : invoice.status !== "draft" ? (
                       <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <a className={buttonClass()} href={`/invoices/${invoice.id}/xrechnung`} download>
+                        <a className={buttonClass()} href={withBasePath(`/invoices/${invoice.id}/xrechnung`)} download>
                           {t("invoices.downloadXrechnung")}
                         </a>
-                        <a className={buttonClass("quiet")} href={`/invoices/${invoice.id}/zugferd`} download>
+                        <a className={buttonClass("quiet")} href={withBasePath(`/invoices/${invoice.id}/zugferd`)} download>
                           {t("invoices.downloadZugferd")}
                         </a>
                         <XRechnungCheck invoiceId={invoice.id} />

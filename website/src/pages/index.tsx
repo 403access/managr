@@ -278,7 +278,7 @@ export default function Home(): ReactNode {
                 <code>bun install{"\n"}bun run dev</code>
               </pre>
               <p className={styles.caption}>
-                {t("home.runs.caption.before", "Then open")} <code>http://localhost:3000</code>
+                {t("home.runs.caption.before", "Then open")} <code>http://localhost:3000/app</code>
                 {t("home.runs.caption.after", ".")}
               </p>
             </div>

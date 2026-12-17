@@ -14,6 +14,7 @@ import {
   type StreamEvent,
   type StreamingState,
 } from "@/client/assistant-types";
+import { withBasePath } from "@/lib/base-path";
 import { useI18n } from "./locale-provider";
 
 type AssistantContextValue = {
@@ -82,7 +83,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/assistant")
+    fetch(withBasePath("/api/assistant"))
       .then((response) => (response.ok ? response.json() : null))
       .then((data: Settings | null) => {
         if (active && data) setSettings(data);
@@ -138,7 +139,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/assistant/models")
+    fetch(withBasePath("/api/assistant/models"))
       .then((response) => (response.ok ? response.json() : null))
       .then((data: Catalog | null) => {
         if (active) setCatalog(data ?? { available: false, providers: [], models: [], default: null });
@@ -249,7 +250,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         .filter((message) => message.role === "user" || message.content.trim().length > 0)
         .slice(-40)
         .map(({ role, content: text }) => ({ role, content: text }));
-      const response = await fetch("/api/assistant", {
+      const response = await fetch(withBasePath("/api/assistant"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

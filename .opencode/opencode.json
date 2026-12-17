@@ -4,7 +4,7 @@
     "servers": {
       "managr-mcp": {
         "type": "remote",
-        "url": "http://127.0.0.1:3000/api/mcp",
+        "url": "http://127.0.0.1:3000/app/api/mcp",
         "oauth": false
       }
     }

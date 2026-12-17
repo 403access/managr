@@ -10,6 +10,7 @@ import { InfoButton } from "@/components/info-sheet";
 import { useI18n } from "@/components/locale-provider";
 import { useView, ViewGate } from "@/components/use-view";
 import { Card, Empty, Field, PageHeader, SelectInput, TextInput, textLinkClass } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 type Documents = ReturnType<typeof documentsView>;
 
@@ -55,7 +56,7 @@ export function DocumentsScreen() {
               {data.documents.map((document) => (
                 <Card key={document.id} id={`document-${document.id}`} className="scroll-mt-6 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <a className={textLinkClass} href={`/documents/${document.id}/file`}>
+                    <a className={textLinkClass} href={withBasePath(`/documents/${document.id}/file`)}>
                       {document.title}
                     </a>
                     <p className="text-xs text-muted">

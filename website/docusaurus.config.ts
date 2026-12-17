@@ -5,8 +5,8 @@ import { themes as prismThemes } from "prism-react-renderer";
 const config: Config = {
   title: "managr",
   tagline: "A local desk for German companies",
-  url: "https://403access.github.io",
-  baseUrl: "/managr/",
+  url: "http://managr.100.86.218.104.sslip.io",
+  baseUrl: "/",
   organizationName: "403access",
   projectName: "managr",
   trailingSlash: false,
@@ -69,7 +69,7 @@ const config: Config = {
     navbar: {
       title: "managr",
       items: [
-        { to: "/", label: "Home", position: "left", activeBaseRegex: "^/managr/?$" },
+        { to: "/", label: "Home", position: "left", activeBaseRegex: "^/$" },
         {
           type: "docSidebar",
           sidebarId: "docs",

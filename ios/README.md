@@ -35,8 +35,8 @@ bun run dev
 Next prints two addresses:
 
 ```
-- Local:   http://localhost:3000
-- Network: http://192.168.1.20:3000
+- Local:   http://localhost:3000/app
+- Network: http://192.168.1.20:3000/app
 ```
 
 Use the **Network** address from the phone. `localhost` would mean the phone itself. Keep the desk running while you use the app.
@@ -65,7 +65,7 @@ On the iPhone, the first launch may need:
 - **Settings → General → VPN & Device Management →** your Apple ID → *Trust*.
 - **Settings → Privacy & Security → Local Network → managr →** on. iOS asks the first time the app connects; if it was denied, this is where to fix it.
 
-Then open managr, enter the Network address (for example `192.168.1.20:3000`), and tap **Verbinden**. `http://` and port `3000` are added automatically.
+Then open managr, enter the Network address (for example `192.168.1.20:3000`), and tap **Verbinden**. `http://`, port `3000`, and the desk path `/app` are added automatically.
 
 With a free Apple ID the app stops opening after 7 days. Run it from Xcode again to renew. A paid developer account removes that limit.
 

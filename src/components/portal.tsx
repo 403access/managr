@@ -5,6 +5,7 @@ import { label } from "@/i18n";
 import type { portalView } from "@/server/views";
 import { lockPortal, unlockPortal } from "@/server/portal-actions";
 import { buttonClass, Card, inputClass, Pill } from "@/components/ui";
+import { withBasePath } from "@/lib/base-path";
 
 export type Portal = NonNullable<ReturnType<typeof portalView>>;
 
@@ -179,8 +180,8 @@ export function DocumentList({ documents, token, empty = "Keine Dokumente." }: {
               {document.notes ? <p className="mt-1 text-xs text-muted">{document.notes}</p> : null}
             </div>
             <div className="flex flex-wrap gap-2">
-              <a className={buttonClass("quiet")} href={`/portal/${token}/documents/${document.id}`} target="_blank" rel="noreferrer">Öffnen</a>
-              <a className={buttonClass("quiet")} href={`/portal/${token}/documents/${document.id}?download=1`}>Herunterladen</a>
+              <a className={buttonClass("quiet")} href={withBasePath(`/portal/${token}/documents/${document.id}`)} target="_blank" rel="noreferrer">Öffnen</a>
+              <a className={buttonClass("quiet")} href={withBasePath(`/portal/${token}/documents/${document.id}?download=1`)}>Herunterladen</a>
             </div>
           </div>
         </Card>

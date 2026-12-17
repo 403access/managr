@@ -274,6 +274,9 @@ enum ServerAddress {
             components.port = 3000
         }
         components.path = components.path.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        if components.path.isEmpty {
+            components.path = "/app"
+        }
         return components.url
     }
 

@@ -13,7 +13,7 @@ bun install
 bun run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The first launch creates `data/managr.db` and loads the sample company Atelier Nordlicht UG. Delete that file to start over. Uploads live in `data/uploads`.
+Open [http://localhost:3000/app](http://localhost:3000/app). The first launch creates `data/managr.db` and loads the sample company Atelier Nordlicht UG. Delete that file to start over. Uploads live in `data/uploads`.
 
 ## What it does
 
@@ -77,7 +77,7 @@ Stop the desk before switching and start it again afterwards. Uploads in `data/u
 docker compose up --build
 ```
 
-The desk is at [http://localhost:3000](http://localhost:3000), the site at [http://localhost:3001/managr/](http://localhost:3001/managr/), and the notes at [http://localhost:3001/managr/docs](http://localhost:3001/managr/docs). Compose keeps `data/` on this computer and does not host the desk for anyone else.
+The desk is at [http://localhost:3000/app](http://localhost:3000/app), the site at [http://localhost:3001/](http://localhost:3001/), and the notes at [http://localhost:3001/docs](http://localhost:3001/docs). Compose keeps `data/` on this computer and does not host the desk for anyone else.
 
 ```bash
 bun run docker:restart
@@ -99,7 +99,7 @@ bun run build
 - One user, one computer, no sign-in for the desk. The database is a SQLite file; the browser never opens it. The customer portal is a tokenized link served by the desk, so the customer must reach it over the network or a tunnel. A portal passphrase is hashed, and the portal cookie is signed with `data/.share-key`. The project vault is encrypted at rest with `data/.vault-key`; both keys sit beside the database, so they protect a copied database, not a compromised machine. Back up `data/.vault-key` and `data/.share-key` with the database: without them, stored credentials and active portal cookies cannot be recovered.
 - The desk opens in German. Switch to English with DE/EN in the sidebar, or under Mehr on a phone. Dates and amounts stay in German format; a printed invoice stays German.
 - Deletes are soft and restorable from `/trash`.
-- The MCP endpoint is `http://127.0.0.1:3000/api/mcp` while the desk runs; the iPhone client uses `/api/tools`. Neither has a sign-in. Keep the desk on a trusted network.
+- The MCP endpoint is `http://127.0.0.1:3000/app/api/mcp` while the desk runs; the iPhone client uses `/app/api/tools`. Neither has a sign-in. Keep the desk on a trusted network.
 - The assistant can read providers and models from a local [opencode](https://opencode.ai) installation, or use `MANAGR_AI_MODEL`, `MANAGR_AI_BASE_URL`, and `MANAGR_AI_API_KEY` for an OpenAI-compatible endpoint. See [docs/MCP-ASSISTANT.md](docs/MCP-ASSISTANT.md).
 - Engineering rules live in `.grok/skills/managr-engineering/SKILL.md`.
 
@@ -112,4 +112,4 @@ bun install --cwd website
 bun run docs
 ```
 
-Open [http://localhost:3001/managr/](http://localhost:3001/managr/). A push to `main` builds and deploys to GitHub Pages at [https://403access.github.io/managr/](https://403access.github.io/managr/).
+Open [http://localhost:3001/](http://localhost:3001/), with the notes at [http://localhost:3001/docs](http://localhost:3001/docs). The Coolify deployment serves the desk at `/app` and the site at `/docs`; GitHub Pages is not used.

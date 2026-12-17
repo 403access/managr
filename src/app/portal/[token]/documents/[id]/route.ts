@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { portalAccess } from "@/server/portal";
 import { portalView } from "@/server/views";
 import { storedFilePath } from "@/server/files";
+import { withBasePath } from "@/lib/base-path";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,7 +12,7 @@ export async function GET(request: Request, context: { params: Promise<{ token: 
   const { token, id } = await context.params;
   const access = await portalAccess(token);
   if (access.kind === "missing") return new NextResponse("Not found", { status: 404 });
-  if (access.kind === "locked") return NextResponse.redirect(new URL(`/portal/${token}`, request.url));
+  if (access.kind === "locked") return NextResponse.redirect(new URL(withBasePath(`/portal/${token}`), request.url));
   const numeric = Number(id);
   if (!Number.isInteger(numeric) || numeric < 1) return new NextResponse("Not found", { status: 404 });
   const data = portalView(token);
